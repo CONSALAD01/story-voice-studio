@@ -19,13 +19,18 @@ import {
   SAMPLE_STORY_TEXT,
   SAMPLE_WORKFLOW_JSON,
 } from '../data/voices';
-import { detectJsonScript } from '../services/scriptParser';
+import {
+  detectJsonScript,
+  extractDocxText,
+  estimatePackedBlockCount,
+} from '../services/scriptParser';
 import { t } from '../data/i18n';
 
 export default function ImportTab({
   lang,
   rawScript,
   onChangeRawScript,
+  onDocxUploaded,
   contentMode,
   onChangeContentMode,
   languageMode,
@@ -47,17 +52,45 @@ export default function ImportTab({
   const fileInputRef = useRef(null);
 
   const jsonInfo = useMemo(() => detectJsonScript(rawScript), [rawScript]);
+  const estimatedBlocks = useMemo(
+    () => (quotaSaver && !jsonInfo?.lineCount ? estimatePackedBlockCount(rawScript) : 0),
+    [rawScript, quotaSaver, jsonInfo?.lineCount]
+  );
 
-  const handleFileUpload = (e) => {
+  const handleFileUpload = async (e) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+
+    const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith('.docx')) {
+      try {
+        const buffer = await file.arrayBuffer();
+        const extracted = await extractDocxText(buffer);
+        if (onDocxUploaded) {
+          onDocxUploaded({
+            text: extracted.text,
+            detectedTitle: extracted.detectedTitle,
+            fileName: file.name,
+            paragraphCount: extracted.paragraphCount,
+          });
+        } else {
+          onChangeRawScript(extracted.text);
+        }
+      } catch (err) {
+        if (onDocxUploaded) {
+          onDocxUploaded({ error: err?.message || 'Could not read .docx file.' });
+        }
+      }
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = () => {
       const content = String(reader.result || '');
       onChangeRawScript(content);
     };
     reader.readAsText(file);
-    e.target.value = '';
   };
 
   const handleSelectMode = (modeId) => {
@@ -91,15 +124,15 @@ export default function ImportTab({
 
       {/* Script / JSON Input Panel */}
       <div className="panel">
-        <div className="panel-header">
+        <div className="panel-header" style={{ flexWrap: 'wrap' }}>
           <h2 className="panel-title">
             <BookOpen size={16} />
-            <span>{lang === 'km' ? '១. បញ្ចូលរឿង ឬ ឯកសារ JSON' : '1. Paste Script or Upload JSON'}</span>
+            <span>{lang === 'km' ? '១. បញ្ចូល Script' : '1. Script / File'}</span>
           </h2>
           <input
             ref={fileInputRef}
             type="file"
-            accept=".txt,.md,.json,.srt,text/plain,application/json"
+            accept=".docx,.txt,.md,.json,.srt,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,application/json"
             className="sr-only"
             onChange={handleFileUpload}
           />
@@ -253,14 +286,14 @@ export default function ImportTab({
           <span>
             <strong>
               {lang === 'km'
-                ? 'Quota Saver (សម្រាប់ Script វែង ៥–១០ នាទី)'
-                : 'Quota Saver (Long Script 5–10 min Mode)'}
+                ? 'បង្រួមជា 3–4 ប្លុកស្វ័យប្រវត្តិ (Quota Saver)'
+                : 'Auto-Pack into 3–4 Blocks (Quota Saver)'}
             </strong>
             <br />
             <span style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
               {lang === 'km'
-                ? 'រួមប្រយោគតួអង្គដដែលចូលគ្នា (៣–៥ ប្រយោគ/ជួរ) ដើម្បីកាត់បន្ថយចំនួនដង និងសន្សំ Quota ១០០ ដង/ថ្ងៃបាន ៣–៤ ដង។'
-                : 'Groups consecutive sentences by the same speaker into longer 20–35s blocks, saving 3–4× your 100/day free quota.'}
+                ? 'រួម Script វែង 5–10 នាទីទៅជា 3–4 ប្លុកធំ (សន្សំ Quota Free Tier បានដល់ 8× ហើយ Subtitle .srt នៅតែកាត់ជាប្រយោគខ្លីៗស្អាត)។'
+                : 'Packs long 5–10 min scripts into 3–4 smooth blocks (~2–3 min each), saving up to 8× Free Tier quota while keeping crisp sentence-level .srt captions.'}
             </span>
           </span>
         </label>
@@ -372,7 +405,14 @@ export default function ImportTab({
             onClick={onQuickSplitOffline}
           >
             <Scissors size={16} />
-            <span>{t(lang, 'quickSplitBtn')}</span>
+            <span>
+              {t(lang, 'quickSplitBtn')}
+              {estimatedBlocks > 0
+                ? lang === 'km'
+                  ? ` (~${estimatedBlocks} ប្លុក)`
+                  : ` (~${estimatedBlocks} ${estimatedBlocks === 1 ? 'block' : 'blocks'})`
+                : ''}
+            </span>
           </button>
         )}
       </div>

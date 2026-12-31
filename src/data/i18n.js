@@ -10,8 +10,8 @@ export const UI_STRINGS = {
     apiKeyNeeded: 'Set API Key',
     importTitle: 'Turn Any Story or JSON into Voices',
     importSubtitle:
-      'Paste a full story/script or upload a JSON from your AI workflow. AI splits every scene, picks speakers, and adds natural emotions for you.',
-    uploadFile: 'Upload .txt / .json',
+      'Paste a full story/script or upload a Word (.docx), .txt, or .json file. Auto-packs long scripts into 3–4 blocks to save your Free Tier quota.',
+    uploadFile: 'Upload .docx / .json',
     loadSampleStory: 'Sample Khmer Drama',
     loadSampleJson: 'Sample Lesson JSON',
     clearText: 'Clear',
@@ -107,8 +107,8 @@ export const UI_STRINGS = {
     apiKeyNeeded: 'ដាក់ API Key',
     importTitle: 'បំប្លែងរឿង ឬ JSON ទៅជាសំឡេង',
     importSubtitle:
-      'Paste អត្ថបទរឿងធំ ឬ Upload ឯកសារ .json ពី AI Workflow។ AI នឹងបំបែកតាម Scene ជ្រើសតួអង្គ និងដាក់អារម្មណ៍ឲ្យស្រាប់។',
-    uploadFile: 'Upload .txt / .json',
+      'Paste អត្ថបទរឿង ឬ Upload ឯកសារ Word (.docx), .txt, ឬ .json។ បង្រួមរឿងវែងជា 3–4 ប្លុកស្វ័យប្រវត្តិ ដើម្បីសន្សំ Quota Free Tier។',
+    uploadFile: 'Upload .docx / .json',
     loadSampleStory: 'សាករឿងខ្លីខ្មែរ',
     loadSampleJson: 'សាក JSON បង្រៀន',
     clearText: 'លុបចេញ',

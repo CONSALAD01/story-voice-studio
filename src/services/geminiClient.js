@@ -22,7 +22,21 @@ function createClient(apiKey, apiVersion = 'v1beta') {
     : new GoogleGenAI({ apiKey: key });
 }
 
+function isBillingOrPrepaymentError(rawMsg) {
+  const lower = String(rawMsg || '').toLowerCase();
+  return (
+    lower.includes('402') ||
+    lower.includes('prepayment') ||
+    lower.includes('credits are depleted') ||
+    lower.includes('payment required') ||
+    lower.includes('billing')
+  );
+}
+
 function isActualRateLimitError(rawMsg) {
+  if (isBillingOrPrepaymentError(rawMsg)) {
+    return false;
+  }
   const lower = String(rawMsg || '').toLowerCase();
   return (
     lower.includes('429') ||
@@ -44,6 +58,9 @@ function friendlyApiError(err) {
   const lower = msg.toLowerCase();
   if (msg.includes('API_KEY_INVALID') || lower.includes('401')) {
     return `Invalid API key. Check your key in Google AI Studio. (${msg})`;
+  }
+  if (isBillingOrPrepaymentError(msg)) {
+    return `Prepayment credits depleted on this API key. Top up in Google AI Studio or switch to a Free Tier key. (${msg})`;
   }
   if (lower.includes('403') || lower.includes('permission')) {
     return `API key permission denied or restricted. (${msg})`;
@@ -288,7 +305,7 @@ export function buildGeminiProDirectorPrompt({
           : 'Preserve the EXACT language(s) of the input script (including Khmer, English, or bilingual). When switching between full English and Khmer sentences, split them into consecutive separate lines so Khmer pronunciation stays crystal clear.';
 
   const pacingRule = quotaSaver
-    ? 'QUOTA SAVER MODE (5–10 min Long Script): Combine 3–5 consecutive sentences spoken by the SAME speaker in the SAME mood into one longer block (20–35 seconds) to minimize TTS calls while keeping different speakers separate.'
+    ? 'QUOTA SAVER MODE (FREE-TIER EPISODE PACKER): Pack consecutive narration paragraphs spoken by the SAME speaker into only 3–4 larger blocks total for a 5–12 min script (~1,500–2,200 characters or ~2–3 minutes per block, separated by blank lines and <short pause> / <long pause> tags) so the whole story takes only 3–4 TTS requests. Keep different speakers separate only when a distinct character speaks.'
     : 'Break into clear scenes and bite-sized spoken lines (1–3 sentences per line) so each line is easy to listen to and re-roll individually.';
 
   return `You are my Voice Director for Story Voice Studio (powered by Google Gemini 3.8 TTS).
@@ -369,7 +386,7 @@ export async function directScriptWithAI({
           : 'Automatically preserve the EXACT language(s) of the input script (including Khmer, English, or bilingual). When a script switches between full English and Khmer sentences, prefer splitting them into consecutive separate lines so Khmer pronunciation stays crystal clear.';
 
   const pacingRule = quotaSaver
-    ? 'QUOTA SAVER (LONG SCRIPT MODE): Combine consecutive narration or monologue sentences spoken by the SAME speaker in the SAME emotion into longer 20–35 second spoken blocks (3–5 sentences per line) to minimize total TTS API calls while keeping dialogue exchanges separate.'
+    ? 'QUOTA SAVER (FREE-TIER EPISODE PACKER): Pack consecutive narration paragraphs spoken by the SAME speaker into only 3–4 larger blocks total for a 5–12 min script (~1,500–2,200 characters or ~2–3 minutes per block, using <short pause> / <long pause> inline tags for natural beats) to minimize total TTS API calls while keeping different speakers separate.'
     : 'Break the input into clear scenes and bite-sized spoken lines (ideally 1–3 sentences per line so the creator can easily listen, edit, and re-roll individual lines).';
 
   const systemPrompt = `You are an expert Voice Director preparing a production-ready TTS script for Google Gemini 3.8 TTS.

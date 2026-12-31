@@ -437,8 +437,34 @@ export default function App() {
     );
   };
 
+  const handleDocxUploaded = ({ text, detectedTitle, fileName, paragraphCount, error }) => {
+    if (error) {
+      showToast(
+        settings.uiLang === 'km'
+          ? `មិនអាចអានឯកសារ Word (.docx) បានទេ៖ ${error}`
+          : `Could not read .docx file: ${error}`,
+        'error'
+      );
+      return;
+    }
+    const fallbackTitle = String(fileName || '').replace(/\.docx$/i, '').replace(/[_-]+/g, ' ').trim();
+    updateActiveProject({
+      rawScript: text,
+      ...(detectedTitle || fallbackTitle ? { title: detectedTitle || fallbackTitle } : {}),
+    });
+    showToast(
+      settings.uiLang === 'km'
+        ? `អានឯកសារ .docx ជោគជ័យ (${paragraphCount} កថាខណ្ឌ)! ចុច "បំបែករហ័ស" ឬ "Copy & បើក Gemini" ដើម្បីចូល Studio។`
+        : `Loaded .docx (${paragraphCount} paragraphs)! Tap Quick Split or Copy & Open Gemini to move to Studio.`,
+      'success'
+    );
+  };
+
   const handleQuickSplitOffline = async () => {
-    const extracted = quickSplitRawScript(activeProject.rawScript, voiceVault);
+    const extracted = quickSplitRawScript(activeProject.rawScript, voiceVault, {
+      quotaSaver: Boolean(settings.quotaSaver),
+      contentMode: activeProject.contentMode || 'drama',
+    });
     if (!extracted.scenes.length) {
       showToast('Paste some lines first.', 'error');
       return;
@@ -450,8 +476,15 @@ export default function App() {
       scenes: extracted.scenes,
     });
     setActiveTab('studio');
+    const totalBlocks = extracted.scenes.reduce((acc, s) => acc + s.lines.length, 0);
     showToast(
-      settings.uiLang === 'km' ? 'បំបែក Script រួចរាល់!' : 'Script split into scenes!',
+      settings.uiLang === 'km'
+        ? settings.quotaSaver
+          ? `បង្រួមរួចរាល់! ${totalBlocks} ប្លុក (សន្សំ Quota Free Tier)`
+          : `បំបែក Script រួចរាល់ (${totalBlocks} ជួរ)!`
+        : settings.quotaSaver
+          ? `Auto-packed into ${totalBlocks} ${totalBlocks === 1 ? 'block' : 'blocks'} (Free-Tier friendly)!`
+          : `Script split into ${totalBlocks} lines!`,
       'success'
     );
   };
@@ -1316,6 +1349,7 @@ export default function App() {
             lang={settings.uiLang}
             rawScript={activeProject.rawScript || ''}
             onChangeRawScript={(val) => updateActiveProject({ rawScript: val })}
+            onDocxUploaded={handleDocxUploaded}
             contentMode={activeProject.contentMode || 'anime'}
             onChangeContentMode={(val) => updateActiveProject({ contentMode: val })}
             languageMode={activeProject.languageMode || 'auto'}

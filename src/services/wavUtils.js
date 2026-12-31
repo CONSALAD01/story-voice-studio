@@ -223,19 +223,94 @@ function formatSrtTime(totalSeconds) {
   return `${pad(hours)}:${pad(mins)}:${pad(secs)},${pad(ms, 3)}`;
 }
 
+function splitTextIntoSubtitleChunks(text, maxChars = 90) {
+  const clean = String(text || '').trim();
+  if (!clean) return ['...'];
+  if (clean.length <= maxChars) return [clean];
+
+  const paragraphs = clean
+    .split(/\n+/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const chunks = [];
+  for (const para of paragraphs) {
+    if (para.length <= maxChars) {
+      chunks.push(para);
+      continue;
+    }
+
+    // Split on Khmer sentence end (។), English sentence punctuation, or closing quotes
+    const parts = para
+      .split(/(?<=[។!?»…]|[.]\s)\s*/u)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    let current = '';
+    for (const part of parts) {
+      if (part.length > maxChars) {
+        if (current) {
+          chunks.push(current);
+          current = '';
+        }
+        // Further break very long sentences on commas or spaces
+        const words = part.split(/(?<=[,،;៖\s])/u);
+        let sub = '';
+        for (const w of words) {
+          if (sub && (sub + w).length > maxChars) {
+            chunks.push(sub.trim());
+            sub = w;
+          } else {
+            sub += w;
+          }
+        }
+        if (sub.trim()) chunks.push(sub.trim());
+        continue;
+      }
+
+      const combined = current ? `${current} ${part}` : part;
+      if (current && combined.length > maxChars) {
+        chunks.push(current);
+        current = part;
+      } else {
+        current = combined;
+      }
+    }
+    if (current) chunks.push(current);
+  }
+
+  return chunks.length > 0 ? chunks : [clean];
+}
+
 export function generateSrtContent(entries, { stripTags = true, includeSpeaker = false } = {}) {
   let cursorSec = 0;
   const blocks = [];
+  let cueIndex = 1;
 
-  entries.forEach((entry, idx) => {
+  entries.forEach((entry) => {
     const startSec = cursorSec;
     const dur = Math.max(0.4, entry.durationSec || 2.0);
     const endSec = startSec + dur;
 
     const cleanText = stripTags ? stripVocalTags(entry.text) : String(entry.text || '').trim();
-    const caption = includeSpeaker && entry.speaker ? `${entry.speaker}: ${cleanText}` : cleanText;
+    const chunks = splitTextIntoSubtitleChunks(cleanText, 92);
 
-    blocks.push(`${idx + 1}\n${formatSrtTime(startSec)} --> ${formatSrtTime(endSec)}\n${caption || '...'}`);
+    if (chunks.length <= 1) {
+      const caption = includeSpeaker && entry.speaker ? `${entry.speaker}: ${chunks[0]}` : chunks[0];
+      blocks.push(`${cueIndex++}\n${formatSrtTime(startSec)} --> ${formatSrtTime(endSec)}\n${caption || '...'}`);
+    } else {
+      const totalWeight = chunks.reduce((sum, ch) => sum + Math.max(6, ch.length), 0);
+      let chunkStart = startSec;
+      chunks.forEach((ch, idx) => {
+        const isLast = idx === chunks.length - 1;
+        const share = Math.max(6, ch.length) / totalWeight;
+        const chunkEnd = isLast ? endSec : Math.min(endSec, chunkStart + dur * share);
+        const caption = includeSpeaker && entry.speaker && idx === 0 ? `${entry.speaker}: ${ch}` : ch;
+        blocks.push(`${cueIndex++}\n${formatSrtTime(chunkStart)} --> ${formatSrtTime(chunkEnd)}\n${caption}`);
+        chunkStart = chunkEnd;
+      });
+    }
+
     cursorSec = endSec + (entry.pauseAfterMs || 0) / 1000;
   });
 

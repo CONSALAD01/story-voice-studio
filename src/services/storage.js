@@ -26,6 +26,7 @@ export const DEFAULT_SETTINGS = {
   stripTagsInSrt: true,
   googleDriveClientId: '',
   googleDriveAutoBackup: false,
+  quotaSaver: true,
 };
 
 export function loadSettings() {
