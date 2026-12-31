@@ -22,16 +22,34 @@ function createClient(apiKey, apiVersion = 'v1beta') {
     : new GoogleGenAI({ apiKey: key });
 }
 
+function isActualRateLimitError(rawMsg) {
+  const lower = String(rawMsg || '').toLowerCase();
+  return (
+    lower.includes('429') ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('too many requests') ||
+    lower.includes('rate limit') ||
+    lower.includes('rate_limit') ||
+    lower.includes('quota')
+  );
+}
+
+function compactApiDetail(err) {
+  const raw = String(err?.message || err || '').replace(/\s+/g, ' ').trim();
+  return raw.length > 220 ? `${raw.slice(0, 220)}…` : raw;
+}
+
 function friendlyApiError(err) {
-  const msg = err?.message || String(err);
-  if (msg.includes('API_KEY_INVALID') || msg.includes('401')) {
-    return 'Invalid API key. Please check your key in Google AI Studio.';
+  const msg = compactApiDetail(err);
+  const lower = msg.toLowerCase();
+  if (msg.includes('API_KEY_INVALID') || lower.includes('401')) {
+    return `Invalid API key. Check your key in Google AI Studio. (${msg})`;
   }
-  if (msg.includes('403') || msg.toLowerCase().includes('permission')) {
-    return 'API key does not have permission for this model or is restricted.';
+  if (lower.includes('403') || lower.includes('permission')) {
+    return `API key permission denied or restricted. (${msg})`;
   }
-  if (msg.includes('429') || msg.toLowerCase().includes('quota') || msg.toLowerCase().includes('rate') || msg.includes('RESOURCE_EXHAUSTED')) {
-    return 'Rate limit or quota reached. Wait a few seconds and try again, or switch to Flash-Lite TTS.';
+  if (isActualRateLimitError(msg)) {
+    return `Rate limit / quota hit (${msg})`;
   }
   return msg;
 }
@@ -594,13 +612,8 @@ export async function synthesizeLine({
     return { blob: mergedBlob, durationSec, bilingualSplitCount: segments.length };
   } catch (err) {
     const rawMsg = err?.message || String(err);
-    const isRateLimit =
-      rawMsg.includes('429') ||
-      rawMsg.toLowerCase().includes('quota') ||
-      rawMsg.toLowerCase().includes('rate') ||
-      rawMsg.includes('RESOURCE_EXHAUSTED');
     const wrapped = new Error(friendlyApiError(err));
-    wrapped.isRateLimit = isRateLimit;
+    wrapped.isRateLimit = isActualRateLimitError(rawMsg);
     throw wrapped;
   }
 }

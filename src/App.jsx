@@ -91,6 +91,7 @@ export default function App() {
 
   const [isDirecting, setIsDirecting] = useState(false);
   const [directorError, setDirectorError] = useState('');
+  const [studioError, setStudioError] = useState('');
   const [generatingLineIds, setGeneratingLineIds] = useState(() => new Set());
   const [batchProgress, setBatchProgress] = useState(null);
   const [quickMerging, setQuickMerging] = useState(false);
@@ -529,9 +530,11 @@ export default function App() {
       if (autoPlay) {
         playBlob(blob, { lineId: line.id });
       }
+      setStudioError('');
       return { ok: true, isRateLimit: false };
     } catch (err) {
       if (!silentError) {
+        setStudioError(err.message || 'Voice synthesis failed.');
         showToast(err.message, 'error');
       }
       return { ok: false, isRateLimit: Boolean(err?.isRateLimit), error: err.message };
@@ -608,6 +611,7 @@ export default function App() {
       if (result?.ok) {
         succeeded++;
       } else if (result?.error) {
+        setStudioError(result.error);
         showToast(result.error, 'error');
       }
 
@@ -1338,6 +1342,8 @@ export default function App() {
             project={activeProject}
             ttsModel={settings.defaultModel}
             audioFormat={settings.audioFormat || 'mp3'}
+            studioError={studioError}
+            onClearStudioError={() => setStudioError('')}
             onChangeTtsModel={(val) => updateSettings({ defaultModel: val })}
             playingLineId={playingLineId}
             generatingLineIds={generatingLineIds}

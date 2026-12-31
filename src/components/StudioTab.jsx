@@ -15,6 +15,7 @@ import {
   Sliders,
   Volume2,
   Layers,
+  X,
 } from 'lucide-react';
 import { INLINE_VOCAL_TAGS, STYLE_PRESETS, TTS_MODELS } from '../data/voices';
 import { t } from '../data/i18n';
@@ -24,6 +25,8 @@ export default function StudioTab({
   project,
   ttsModel,
   audioFormat,
+  studioError,
+  onClearStudioError,
   onChangeTtsModel,
   playingLineId,
   generatingLineIds,
@@ -176,6 +179,24 @@ export default function StudioTab({
           </>
         )}
       </div>
+
+      {studioError && (
+        <div className="info-banner amber" role="alert" style={{ alignItems: 'flex-start' }}>
+          <div style={{ flex: 1, wordBreak: 'break-word' }}>
+            <strong>{lang === 'km' ? 'សារ Error ពី Google API៖ ' : 'Google API Error: '}</strong>
+            {studioError}
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ width: 28, height: 28 }}
+            onClick={onClearStudioError}
+            aria-label="Dismiss error"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       {/* Scenes & Line Cards */}
       {scenes.map((scene, sIdx) => (
