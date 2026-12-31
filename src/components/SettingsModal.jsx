@@ -1,13 +1,36 @@
 import { useState } from 'react';
-import { X, Eye, EyeOff, CheckCircle2, AlertCircle, Loader2, Smartphone, KeyRound } from 'lucide-react';
+import {
+  X,
+  Eye,
+  EyeOff,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  Smartphone,
+  KeyRound,
+  Cloud,
+  Sparkles,
+  LogOut,
+} from 'lucide-react';
 import { testApiKey } from '../services/geminiClient';
+import { formatStorageQuota } from '../services/googleDrive';
 import { t } from '../data/i18n';
 
-export default function SettingsModal({ lang, apiKey, onSaveApiKey, onClose }) {
-  const [draftKey, setDraftKey] = useState(apiKey || '');
+export default function SettingsModal({
+  lang,
+  settings,
+  driveSession,
+  onUpdateSettings,
+  onConnectDrive,
+  onDisconnectDrive,
+  onClose,
+}) {
+  const [draftKey, setDraftKey] = useState(settings.apiKey || '');
+  const [draftClientId, setDraftClientId] = useState(settings.googleDriveClientId || '');
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
+  const [connectingDrive, setConnectingDrive] = useState(false);
 
   const handleTest = async () => {
     setTesting(true);
@@ -19,12 +42,35 @@ export default function SettingsModal({ lang, apiKey, onSaveApiKey, onClose }) {
 
   const handleSave = (e) => {
     e.preventDefault();
-    onSaveApiKey(draftKey.trim());
+    onUpdateSettings({
+      apiKey: draftKey.trim(),
+      googleDriveClientId: draftClientId.trim(),
+    });
     onClose();
   };
 
+  const handleConnectDriveClick = async () => {
+    const cid = draftClientId.trim();
+    if (!cid) return;
+    onUpdateSettings({ googleDriveClientId: cid });
+    setConnectingDrive(true);
+    try {
+      await onConnectDrive(cid);
+    } finally {
+      setConnectingDrive(false);
+    }
+  };
+
+  const quotaText = formatStorageQuota(driveSession?.storageQuota);
+
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settings-title" onClick={onClose}>
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="settings-title"
+      onClick={onClose}
+    >
       <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <h2 id="settings-title">{t(lang, 'settingsTitle')}</h2>
@@ -34,6 +80,7 @@ export default function SettingsModal({ lang, apiKey, onSaveApiKey, onClose }) {
         </div>
 
         <form onSubmit={handleSave}>
+          {/* 1. Gemini API Key */}
           <label className="field-label" htmlFor="api-key-input">
             <KeyRound size={12} style={{ marginRight: 5, verticalAlign: -1 }} />
             {t(lang, 'apiKeyLabel')}
@@ -62,7 +109,7 @@ export default function SettingsModal({ lang, apiKey, onSaveApiKey, onClose }) {
               {showKey ? <EyeOff size={17} /> : <Eye size={17} />}
             </button>
           </div>
-          <p style={{ fontSize: 12.5, color: 'var(--ink-secondary)', margin: '7px 0 12px' }}>
+          <p style={{ fontSize: 12.5, color: 'var(--ink-secondary)', margin: '7px 0 10px' }}>
             {t(lang, 'apiKeySavedNote')}
           </p>
 
@@ -83,7 +130,7 @@ export default function SettingsModal({ lang, apiKey, onSaveApiKey, onClose }) {
             </div>
           )}
 
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 14 }}>
             <button
               type="button"
               className="btn btn-secondary"
@@ -98,6 +145,154 @@ export default function SettingsModal({ lang, apiKey, onSaveApiKey, onClose }) {
               {t(lang, 'saveKeyBtn')}
             </button>
           </div>
+
+          <div className="divider" />
+
+          {/* 2. Audio Quality & Khmer Bilingual Clarity */}
+          <h3
+            style={{
+              margin: '0 0 10px',
+              fontSize: 14.5,
+              fontWeight: 700,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+            }}
+          >
+            <Sparkles size={15} />
+            <span>{lang === 'km' ? 'គុណភាពសំឡេង និងភាសាខ្មែរ' : 'Voice Format & Khmer Clarity'}</span>
+          </h3>
+
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: 9,
+              fontSize: 13.5,
+              cursor: 'pointer',
+              marginBottom: 12,
+            }}
+          >
+            <input
+              type="checkbox"
+              style={{ marginTop: 4 }}
+              checked={settings.smartBilingualSplit !== false}
+              onChange={(e) => onUpdateSettings({ smartBilingualSplit: e.target.checked })}
+            />
+            <span>
+              <strong>
+                {lang === 'km'
+                  ? 'បំបែកភាសាអង់គ្លេស ↔ ខ្មែរ ស្វ័យប្រវត្តិ (ណែនាំ)'
+                  : 'Smart English ↔ Khmer Auto-Split (Recommended)'}
+              </strong>
+              <br />
+              <span style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+                {lang === 'km'
+                  ? 'ពេលជួរតែមួយមានទាំងអង់គ្លេស និងខ្មែរ ប្រព័ន្ធនឹងបង្កើតផ្នែកខ្មែរដាច់ដោយឡែកជាសំឡេងខ្មែរពិតៗ រួចតភ្ជាប់គ្នាវិញ ដើម្បីឲ្យភាសាខ្មែរច្បាស់ 100%។'
+                  : 'Synthesizes English and Khmer portions cleanly with native pronunciation and stitches them seamlessly so Khmer never sounds accented.'}
+              </span>
+            </span>
+          </label>
+
+          <div className="chip-row" style={{ marginBottom: 6 }}>
+            <button
+              type="button"
+              className={`chip ${(settings.audioFormat || 'mp3') === 'mp3' ? 'active' : ''}`}
+              onClick={() => onUpdateSettings({ audioFormat: 'mp3' })}
+            >
+              MP3 (Default)
+            </button>
+            <button
+              type="button"
+              className={`chip ${settings.audioFormat === 'wav' ? 'active' : ''}`}
+              onClick={() => onUpdateSettings({ audioFormat: 'wav' })}
+            >
+              WAV (Lossless)
+            </button>
+          </div>
+
+          <div className="divider" />
+
+          {/* 3. Google Drive 5 TB Cloud Storage */}
+          <h3
+            style={{
+              margin: '0 0 8px',
+              fontSize: 14.5,
+              fontWeight: 700,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+            }}
+          >
+            <Cloud size={15} />
+            <span>
+              {lang === 'km'
+                ? 'រក្សាទុកក្នុង Google Drive (5 TB Storage)'
+                : 'Google Drive Cloud Backup (5 TB Storage)'}
+            </span>
+          </h3>
+
+          {driveSession ? (
+            <div className="info-banner sage" style={{ alignItems: 'center' }}>
+              <div style={{ flex: 1 }}>
+                <strong>{driveSession.user?.emailAddress || t(lang, 'driveConnected')}</strong>
+                {quotaText && <div style={{ fontSize: 12 }}>Storage: {quotaText}</div>}
+              </div>
+              <button type="button" className="btn btn-sm btn-secondary" onClick={onDisconnectDrive}>
+                <LogOut size={13} />
+                <span>{lang === 'km' ? 'ផ្ដាច់' : 'Disconnect'}</span>
+              </button>
+            </div>
+          ) : (
+            <>
+              <label className="field-label" htmlFor="drive-client-id-input">
+                Google OAuth Client ID ({lang === 'km' ? 'ហ្វ្រី មិនបាច់ដាក់កាត' : 'Free, No Billing'})
+              </label>
+              <input
+                id="drive-client-id-input"
+                type="text"
+                className="input"
+                value={draftClientId}
+                onChange={(e) => setDraftClientId(e.target.value)}
+                placeholder="123456789-xxxx.apps.googleusercontent.com"
+                autoComplete="off"
+                spellCheck="false"
+              />
+              <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="btn btn-sage btn-block"
+                  disabled={!draftClientId.trim() || connectingDrive}
+                  onClick={handleConnectDriveClick}
+                >
+                  {connectingDrive ? <Loader2 size={15} className="spin" /> : <Cloud size={15} />}
+                  <span>{t(lang, 'connectDrive')}</span>
+                </button>
+              </div>
+            </>
+          )}
+
+          <label
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              fontSize: 13,
+              marginTop: 10,
+              cursor: 'pointer',
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={Boolean(settings.googleDriveAutoBackup)}
+              onChange={(e) => onUpdateSettings({ googleDriveAutoBackup: e.target.checked })}
+            />
+            <span>
+              {lang === 'km'
+                ? 'ផ្ញើ Master MP3 ចូល Google Drive ស្វ័យប្រវត្តិពេលផ្គុំរួច (ពេលភ្ជាប់ Drive)'
+                : 'Auto-backup Master MP3 to Drive whenever combined (when connected)'}
+            </span>
+          </label>
         </form>
 
         <div className="divider" />
@@ -130,7 +325,16 @@ export default function SettingsModal({ lang, apiKey, onSaveApiKey, onClose }) {
 
         {/* Install on Phone Guide */}
         <div>
-          <h3 style={{ margin: '0 0 6px', fontSize: 14.5, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+          <h3
+            style={{
+              margin: '0 0 6px',
+              fontSize: 14.5,
+              fontWeight: 700,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+            }}
+          >
             <Smartphone size={15} />
             <span>{t(lang, 'howToInstallPhone')}</span>
           </h3>

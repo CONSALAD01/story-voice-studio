@@ -7,22 +7,27 @@ import {
   Layers,
   Loader2,
   CheckCircle2,
+  CloudUpload,
 } from 'lucide-react';
+import { formatBytes } from '../services/wavUtils';
 import { t } from '../data/i18n';
 
 export default function ExportTab({
   lang,
   project,
   settings,
+  driveConnected,
   onUpdateSettings,
-  onBuildMasterWav,
+  onBuildMasterAudio,
   onExportZip,
   onExportSrt,
   onExportProjectJson,
+  onBackupEpisodeToDrive,
 }) {
   const [masterUrl, setMasterUrl] = useState(null);
   const [masterBlob, setMasterBlob] = useState(null);
   const [masterDuration, setMasterDuration] = useState(0);
+  const [masterFormat, setMasterFormat] = useState(settings.audioFormat || 'mp3');
   const [includeSpeakerSrt, setIncludeSpeakerSrt] = useState(false);
   const [busyAction, setBusyAction] = useState('');
 
@@ -35,17 +40,19 @@ export default function ExportTab({
   const scenes = project.scenes || [];
   const allLines = scenes.flatMap((s) => s.lines || []);
   const voicedCount = allLines.filter((l) => l.hasAudio).length;
+  const activeFormat = settings.audioFormat || 'mp3';
 
   const handleBuildMaster = async () => {
     setBusyAction('master');
     try {
-      const res = await onBuildMasterWav();
+      const res = await onBuildMasterAudio(activeFormat);
       if (res) {
         if (masterUrl) URL.revokeObjectURL(masterUrl);
         const url = URL.createObjectURL(res.blob);
         setMasterBlob(res.blob);
         setMasterUrl(url);
         setMasterDuration(res.durationSec);
+        setMasterFormat(res.format);
       }
     } finally {
       setBusyAction('');
@@ -58,6 +65,20 @@ export default function ExportTab({
       await onExportZip({
         stripTags: settings.stripTagsInSrt,
         includeSpeaker: includeSpeakerSrt,
+        format: activeFormat,
+      });
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const handleDriveBackup = async () => {
+    setBusyAction('drive');
+    try {
+      await onBackupEpisodeToDrive({
+        stripTags: settings.stripTagsInSrt,
+        includeSpeaker: includeSpeakerSrt,
+        format: activeFormat,
       });
     } finally {
       setBusyAction('');
@@ -81,15 +102,35 @@ export default function ExportTab({
           {lang === 'km'
             ? voicedCount === 0
               ? '— សូមចូលផ្ទាំង "ស្ទូឌីយោ" ដើម្បីបង្កើតសំឡេងជាមុនសិន។'
-              : '— រួចរាល់សម្រាប់ផ្គុំ និងទាញយកចូល CapCut ឬកម្មវិធីកាត់តវីដេអូ។'
+              : '— រួចរាល់សម្រាប់ផ្គុំជា MP3 និងទាញយកចូល CapCut ឬកម្មវិធីកាត់តវីដេអូ។'
             : voicedCount === 0
               ? '— Go to Studio to generate voices first.'
-              : '— Ready to combine and import into CapCut or your video editor.'}
+              : '— Ready to combine into MP3 and import into CapCut or your video editor.'}
         </div>
       </div>
 
-      {/* Timing & Pause Controls */}
+      {/* Audio Format & Pause Controls */}
       <div className="panel">
+        <span className="field-label">{t(lang, 'audioFormatLabel')}</span>
+        <div className="chip-row" style={{ marginBottom: 14 }}>
+          <button
+            type="button"
+            id="format-mp3-btn"
+            className={`chip ${activeFormat === 'mp3' ? 'active' : ''}`}
+            onClick={() => onUpdateSettings({ audioFormat: 'mp3' })}
+          >
+            MP3 (128 kbps — {lang === 'km' ? 'ណែនាំ ងាយប្រើ' : 'Recommended'})
+          </button>
+          <button
+            type="button"
+            id="format-wav-btn"
+            className={`chip ${activeFormat === 'wav' ? 'active' : ''}`}
+            onClick={() => onUpdateSettings({ audioFormat: 'wav' })}
+          >
+            WAV ({lang === 'km' ? 'គ្មានបង្ហាប់' : 'Uncompressed'})
+          </button>
+        </div>
+
         <div className="two-col">
           <div>
             <label className="field-label">
@@ -123,15 +164,19 @@ export default function ExportTab({
         </div>
       </div>
 
-      {/* 1. Master Combined WAV */}
+      {/* 1. Master Combined Audio */}
       <div className="panel">
         <div className="panel-header">
           <h2 className="panel-title">
             <Layers size={16} />
-            <span>{t(lang, 'masterAudio')}</span>
+            <span>
+              {t(lang, 'masterAudio')} (.{activeFormat})
+            </span>
           </h2>
           {masterDuration > 0 && (
-            <span className="duration-badge">{masterDuration.toFixed(1)}s</span>
+            <span className="duration-badge">
+              {masterDuration.toFixed(1)}s · {formatBytes(masterBlob?.size)}
+            </span>
           )}
         </div>
 
@@ -151,23 +196,27 @@ export default function ExportTab({
             <audio controls src={masterUrl} className="master-player" />
             <a
               href={masterUrl}
-              download={`${(project.title || 'story_master').replace(/\s+/g, '_')}.wav`}
+              download={`${(project.title || 'story_master').replace(/\s+/g, '_')}.${masterFormat}`}
               className="btn btn-sage btn-block"
               style={{ marginTop: 10, textDecoration: 'none' }}
             >
               <Download size={16} />
-              <span>{t(lang, 'downloadMaster')}</span>
+              <span>
+                {t(lang, 'downloadMaster')} (.{masterFormat})
+              </span>
             </a>
           </div>
         )}
       </div>
 
-      {/* 2. Individual Files ZIP + Subtitles + Project Backup */}
+      {/* 2. Individual Files ZIP + Subtitles + Google Drive Backup */}
       <div className="panel">
         <div className="panel-header">
           <h2 className="panel-title">
             <FileArchive size={16} />
-            <span>{lang === 'km' ? 'ឯកសារដាច់ៗ និង Subtitle' : 'Individual Clips & Subtitles'}</span>
+            <span>
+              {lang === 'km' ? 'ឯកសារដាច់ៗ, Subtitle និង Google Drive' : 'Clips, Subtitles & Cloud Backup'}
+            </span>
           </h2>
         </div>
 
@@ -197,13 +246,32 @@ export default function ExportTab({
         <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
           <button
             type="button"
+            id="backup-drive-btn"
+            className="btn btn-sage btn-block"
+            disabled={voicedCount === 0 || busyAction !== ''}
+            onClick={handleDriveBackup}
+          >
+            {busyAction === 'drive' ? <Loader2 size={16} className="spin" /> : <CloudUpload size={16} />}
+            <span>
+              {driveConnected
+                ? t(lang, 'backupDriveBtn')
+                : lang === 'km'
+                  ? 'ភ្ជាប់ & រក្សាទុកចូល Google Drive 5 TB'
+                  : 'Connect & Save Episode to 5 TB Google Drive'}
+            </span>
+          </button>
+
+          <button
+            type="button"
             id="export-zip-btn"
             className="btn btn-secondary btn-block"
             disabled={voicedCount === 0 || busyAction !== ''}
             onClick={handleZip}
           >
             {busyAction === 'zip' ? <Loader2 size={16} className="spin" /> : <FileArchive size={16} />}
-            <span>{t(lang, 'downloadZip')}</span>
+            <span>
+              {t(lang, 'downloadZip')} ({activeFormat.toUpperCase()})
+            </span>
           </button>
 
           <button

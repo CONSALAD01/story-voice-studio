@@ -1,9 +1,10 @@
 import { GoogleGenAI } from '@google/genai';
 import { CONTENT_MODES, PREBUILT_VOICES } from '../data/voices';
-import { base64ToWavBlob, getWavDurationSec } from './wavUtils';
+import { base64ToWavBlob, getWavDurationSec, mergeWavSegments } from './wavUtils';
 import { makeId } from './scriptParser';
 
 const DIRECTOR_MODEL = 'gemini-helium';
+const HIGH_FIDELITY_TTS_MODEL = 'gemini-3.8-flash-tts';
 
 function createClient(apiKey) {
   const key = String(apiKey || '').trim();
@@ -39,6 +40,92 @@ export async function testApiKey(apiKey) {
   } catch (err) {
     return { ok: false, error: friendlyApiError(err) };
   }
+}
+
+/**
+ * Splits a bilingual line that mixes English/Latin and Khmer script into pure-language segments
+ * while keeping inline vocal tags (<laugh>, <chuckle>, <short pause>, etc.) attached accurately.
+ * This fixes the common TTS issue where switching from English back to Khmer in the same turn
+ * causes Khmer to be spoken with an unclear English accent.
+ */
+export function splitBilingualSegments(rawText) {
+  const text = String(rawText || '').trim();
+  if (!text) return [];
+
+  // Strip angle-bracket vocal tags just for language detection
+  const withoutTags = text.replace(/<[^>]+>/g, ' ');
+  const hasKhmer = /[\u1780-\u17FF]/.test(withoutTags);
+  const hasEnglish = /[A-Za-z]{2,}/.test(withoutTags);
+
+  // Single-language line: return as one clean segment
+  if (!hasKhmer || !hasEnglish) {
+    return [{ lang: hasKhmer ? 'km' : 'en', text }];
+  }
+
+  // Tokenize into inline tags, Khmer runs, English runs, and neutral punctuation/whitespace
+  const tokenRegex = /(<[^>]+>|[\u1780-\u17FF]+|[A-Za-z]+(?:['’][A-Za-z]+)?|[^<\u1780-\u17FFA-Za-z]+)/g;
+  const tokens = text.match(tokenRegex) || [text];
+
+  const segments = [];
+  let pendingPrefix = '';
+
+  const pushToLang = (lang, chunk) => {
+    const last = segments[segments.length - 1];
+    if (last && last.lang === lang) {
+      last.text += chunk;
+    } else {
+      segments.push({ lang, text: chunk });
+    }
+  };
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok.startsWith('<') && tok.endsWith('>')) {
+      // Look ahead to see if the next spoken script is a DIFFERENT language than the current segment
+      let nextLang = null;
+      for (let j = i + 1; j < tokens.length; j++) {
+        if (/[\u1780-\u17FF]/.test(tokens[j])) {
+          nextLang = 'km';
+          break;
+        }
+        if (/[A-Za-z]/.test(tokens[j])) {
+          nextLang = 'en';
+          break;
+        }
+      }
+      const curLang = segments[segments.length - 1]?.lang || null;
+      if (nextLang && nextLang !== curLang) {
+        pendingPrefix += (pendingPrefix ? ' ' : '') + tok;
+      } else if (curLang) {
+        segments[segments.length - 1].text += tok;
+      } else {
+        pendingPrefix += tok;
+      }
+    } else if (/[\u1780-\u17FF]/.test(tok)) {
+      const piece = pendingPrefix ? `${pendingPrefix} ${tok}` : tok;
+      pendingPrefix = '';
+      pushToLang('km', piece);
+    } else if (/[A-Za-z]/.test(tok)) {
+      const piece = pendingPrefix ? `${pendingPrefix} ${tok}` : tok;
+      pendingPrefix = '';
+      pushToLang('en', piece);
+    } else {
+      // Punctuation / spaces / numbers
+      if (segments.length > 0 && !pendingPrefix) {
+        segments[segments.length - 1].text += tok;
+      } else {
+        pendingPrefix += tok;
+      }
+    }
+  }
+
+  if (pendingPrefix && segments.length > 0) {
+    segments[segments.length - 1].text += pendingPrefix;
+  }
+
+  return segments
+    .map((s) => ({ lang: s.lang, text: s.text.trim() }))
+    .filter((s) => s.text.replace(/<[^>]+>/g, '').trim().length > 0);
 }
 
 const DIRECTOR_JSON_SCHEMA = {
@@ -109,10 +196,6 @@ const DIRECTOR_JSON_SCHEMA = {
   required: ['projectTitle', 'detectedLanguage', 'cast', 'scenes'],
 };
 
-/**
- * Uses Gemini Helium to break any raw story, screenplay, lesson, or workflow JSON
- * into clean scene-by-scene TTS lines with character casting, style directions, and vocal tags.
- */
 export async function directScriptWithAI({
   apiKey,
   rawInput,
@@ -135,8 +218,8 @@ export async function directScriptWithAI({
         : languageMode === 'en'
           ? 'Keep all spoken lines in natural English.'
           : languageMode === 'km-en'
-            ? 'Preserve bilingual Khmer + English code-switching cleanly as written.'
-            : 'Automatically preserve the EXACT language(s) of the input script (including Khmer, English, or bilingual). Never translate away from the original language.';
+            ? 'Preserve bilingual Khmer + English cleanly. IMPORTANT: whenever a speaker switches between a full English sentence and a Khmer sentence, split them into consecutive separate lines by the same speaker so each language gets 100% native pronunciation.'
+            : 'Automatically preserve the EXACT language(s) of the input script (including Khmer, English, or bilingual). When a script switches between full English and Khmer sentences, prefer splitting them into consecutive separate lines so Khmer pronunciation stays crystal clear.';
 
     const systemPrompt = `You are an expert Voice Director preparing a production-ready TTS script for Google Gemini 3.8 TTS.
 
@@ -175,7 +258,6 @@ ${vaultSummary ? `\nRECURRING CHARACTER VOICE VAULT (prefer these voices if the 
 
     const parsed = JSON.parse(rawJson);
 
-    // Build normalized cast map, honoring Voice Vault overrides when names match
     const castMap = {};
     const validIds = new Set(PREBUILT_VOICES.map((v) => v.id));
 
@@ -229,16 +311,57 @@ ${vaultSummary ? `\nRECURRING CHARACTER VOICE VAULT (prefer these voices if the 
   }
 }
 
+async function synthesizeSingleTurn(ai, { model, text, voice, style }) {
+  const contentBlock = {
+    type: 'text',
+    text: text.trim(),
+  };
+
+  if (style && style.trim()) {
+    contentBlock.annotations = [
+      {
+        type: 'speech_metadata',
+        style: style.trim(),
+      },
+    ];
+  }
+
+  const interaction = await ai.interactions.create({
+    model,
+    store: false,
+    input: [
+      {
+        type: 'user_input',
+        content: [contentBlock],
+      },
+    ],
+    response_format: { type: 'audio' },
+    generation_config: {
+      speech_config: [{ voice: voice || 'Kore' }],
+    },
+  });
+
+  const audio = interaction.output_audio;
+  if (!audio?.data) {
+    throw new Error('No audio returned by Gemini TTS. Try editing the line or switching voices.');
+  }
+
+  return base64ToWavBlob(audio.data, audio.mime_type || 'audio/wav');
+}
+
 /**
- * Generates expressive WAV audio for one script line using Gemini 3.8 TTS
- * (gemini-3.8-flash-tts or gemini-3.8-flash-lite-tts).
+ * Generates expressive WAV audio for one script line using Gemini 3.8 TTS.
+ * Automatically splits mixed English + Khmer lines into pure-language segments
+ * and enforces native Cambodian Khmer pronunciation on Khmer parts so Khmer
+ * stays crystal clear even right after English phrases.
  */
 export async function synthesizeLine({
   apiKey,
-  model = 'gemini-3.8-flash-tts',
+  model = HIGH_FIDELITY_TTS_MODEL,
   text,
   voice = 'Kore',
   style = '',
+  smartBilingualSplit = true,
 }) {
   try {
     const ai = createClient(apiKey);
@@ -247,51 +370,58 @@ export async function synthesizeLine({
       throw new Error('Line text is empty.');
     }
 
-    const contentBlock = {
-      type: 'text',
-      text: cleanText,
+    const baseStyle = String(style || '').trim();
+    const segments = smartBilingualSplit
+      ? splitBilingualSegments(cleanText)
+      : [{ lang: /[\u1780-\u17FF]/.test(cleanText) ? 'km' : 'en', text: cleanText }];
+
+    const buildStyleForLang = (segLang) => {
+      if (segLang === 'km') {
+        const khmerHint = 'clear native Cambodian Khmer pronunciation, natural Khmer diction';
+        return baseStyle ? `${khmerHint}; ${baseStyle}` : khmerHint;
+      }
+      return baseStyle;
     };
 
-    if (style && style.trim()) {
-      contentBlock.annotations = [
-        {
-          type: 'speech_metadata',
-          style: style.trim(),
-        },
-      ];
+    if (segments.length <= 1) {
+      const seg = segments[0] || { lang: 'en', text: cleanText };
+      // Use Flash TTS for Khmer segments for maximum Khmer accuracy
+      const effectiveModel = seg.lang === 'km' ? HIGH_FIDELITY_TTS_MODEL : model;
+      const blob = await synthesizeSingleTurn(ai, {
+        model: effectiveModel,
+        text: seg.text,
+        voice,
+        style: buildStyleForLang(seg.lang),
+      });
+      const durationSec = await getWavDurationSec(blob);
+      return { blob, durationSec, bilingualSplitCount: 1 };
     }
 
-    const interaction = await ai.interactions.create({
-      model,
-      store: false,
-      input: [
-        {
-          type: 'user_input',
-          content: [contentBlock],
-        },
-      ],
-      response_format: { type: 'audio' },
-      generation_config: {
-        speech_config: [{ voice: voice || 'Kore' }],
-      },
-    });
-
-    const audio = interaction.output_audio;
-    if (!audio?.data) {
-      throw new Error('No audio returned by Gemini TTS. Try editing the line or switching voices.');
+    // Bilingual line: synthesize each script-pure segment with native pronunciation, then stitch cleanly
+    const wavParts = [];
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      const effectiveModel = seg.lang === 'km' ? HIGH_FIDELITY_TTS_MODEL : model;
+      const partBlob = await synthesizeSingleTurn(ai, {
+        model: effectiveModel,
+        text: seg.text,
+        voice,
+        style: buildStyleForLang(seg.lang),
+      });
+      wavParts.push({
+        blob: partBlob,
+        pauseAfterMs: i < segments.length - 1 ? 110 : 0,
+      });
     }
 
-    const blob = base64ToWavBlob(audio.data, audio.mime_type || 'audio/wav');
-    const durationSec = await getWavDurationSec(blob);
-    return { blob, durationSec };
+    const mergedBlob = await mergeWavSegments(wavParts);
+    const durationSec = await getWavDurationSec(mergedBlob);
+    return { blob: mergedBlob, durationSec, bilingualSplitCount: segments.length };
   } catch (err) {
     throw new Error(friendlyApiError(err));
   }
 }
 
-/**
- * Fetches custom voices (Voice Design / Voice Replication) saved in the user's AI Studio project.
- */
 export async function listCustomStudioVoices(apiKey) {
   try {
     const ai = createClient(apiKey);

@@ -4,6 +4,7 @@ import BottomNav from './components/BottomNav';
 import ImportTab from './components/ImportTab';
 import StudioTab from './components/StudioTab';
 import CastTab from './components/CastTab';
+import HistoryTab from './components/HistoryTab';
 import ExportTab from './components/ExportTab';
 import SettingsModal from './components/SettingsModal';
 import ProjectsModal from './components/ProjectsModal';
@@ -16,10 +17,16 @@ import {
   saveActiveProjectId,
   loadVoiceVault,
   saveVoiceVault,
+  loadHistory,
+  saveHistory,
   saveAudioBlob,
   getAudioBlob,
   deleteAudioBlob,
   deleteProjectAudios,
+  saveHistoryBlob,
+  getHistoryBlob,
+  deleteHistoryBlob,
+  clearAllHistoryBlobs,
 } from './services/storage';
 import {
   directScriptWithAI,
@@ -33,12 +40,20 @@ import {
 } from './services/scriptParser';
 import {
   mergeWavSegments,
+  wavBlobToMp3Blob,
   generateSrtContent,
   downloadBlob,
   exportLinesAsZip,
   sanitizeFilename,
   getWavDurationSec,
 } from './services/wavUtils';
+import {
+  connectGoogleDrive,
+  uploadFileToDrive,
+  listDriveFiles,
+  downloadDriveFileBlob,
+  deleteDriveFile,
+} from './services/googleDrive';
 
 function createEmptyProject(title = 'Untitled Story') {
   return {
@@ -56,6 +71,7 @@ function createEmptyProject(title = 'Untitled Story') {
 export default function App() {
   const [settings, setSettings] = useState(() => loadSettings());
   const [voiceVault, setVoiceVault] = useState(() => loadVoiceVault());
+  const [historyItems, setHistoryItems] = useState(() => loadHistory());
   const [projects, setProjects] = useState(() => {
     const existing = loadProjects();
     return existing.length > 0 ? existing : [createEmptyProject('My First Story')];
@@ -74,10 +90,19 @@ export default function App() {
   const [isDirecting, setIsDirecting] = useState(false);
   const [generatingLineIds, setGeneratingLineIds] = useState(() => new Set());
   const [batchProgress, setBatchProgress] = useState(null);
+  const [quickMerging, setQuickMerging] = useState(false);
   const [playingLineId, setPlayingLineId] = useState(null);
+  const [playingHistoryId, setPlayingHistoryId] = useState(null);
   const [testingVoiceId, setTestingVoiceId] = useState(null);
   const [customStudioVoices, setCustomStudioVoices] = useState([]);
   const [syncingVoices, setSyncingVoices] = useState(false);
+
+  // Google Drive 5 TB Cloud Session
+  const [driveSession, setDriveSession] = useState(null);
+  const [driveFiles, setDriveFiles] = useState([]);
+  const [loadingDrive, setLoadingDrive] = useState(false);
+  const [uploadingHistoryId, setUploadingHistoryId] = useState(null);
+
   const [toast, setToast] = useState(null);
 
   const audioRef = useRef(null);
@@ -85,7 +110,6 @@ export default function App() {
   const stopBatchRef = useRef(false);
   const toastTimerRef = useRef(null);
 
-  // Ensure activeProject always resolves to an existing project
   const activeProject = useMemo(() => {
     return projects.find((p) => p.id === activeProjectId) || projects[0];
   }, [projects, activeProjectId]);
@@ -107,6 +131,10 @@ export default function App() {
   }, [voiceVault]);
 
   useEffect(() => {
+    saveHistory(historyItems);
+  }, [historyItems]);
+
+  useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' });
   }, [activeTab]);
 
@@ -120,7 +148,11 @@ export default function App() {
   const showToast = (message, type = 'info') => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToast({ message, type });
-    toastTimerRef.current = setTimeout(() => setToast(null), 3800);
+    toastTimerRef.current = setTimeout(() => setToast(null), 4000);
+  };
+
+  const updateSettings = (patch) => {
+    setSettings((prev) => ({ ...prev, ...patch }));
   };
 
   const updateActiveProject = (updater) => {
@@ -143,25 +175,114 @@ export default function App() {
       activeAudioUrlRef.current = null;
     }
     setPlayingLineId(null);
+    setPlayingHistoryId(null);
   };
 
-  const playBlob = (blob, idForState = null) => {
+  const playBlob = (blob, { lineId = null, historyId = null } = {}) => {
     stopAudioPlayback();
     const url = URL.createObjectURL(blob);
     activeAudioUrlRef.current = url;
     const audio = new Audio(url);
     audioRef.current = audio;
-    setPlayingLineId(idForState);
+    setPlayingLineId(lineId);
+    setPlayingHistoryId(historyId);
     audio.onended = () => {
       setPlayingLineId(null);
+      setPlayingHistoryId(null);
     };
     audio.onerror = () => {
       setPlayingLineId(null);
+      setPlayingHistoryId(null);
       showToast('Could not play audio clip.', 'error');
     };
     audio.play().catch(() => {
       setPlayingLineId(null);
+      setPlayingHistoryId(null);
     });
+  };
+
+  const recordHistoryEntry = async ({
+    kind,
+    projectId,
+    projectTitle,
+    speaker = '',
+    voice = '',
+    text = '',
+    durationSec = 0,
+    format = 'mp3',
+    blob,
+    driveUploaded = false,
+  }) => {
+    const id = makeId('hist');
+    await saveHistoryBlob(id, blob);
+    const entry = {
+      id,
+      kind, // 'master' | 'line'
+      projectId,
+      projectTitle,
+      speaker,
+      voice,
+      text,
+      durationSec,
+      format,
+      sizeBytes: blob.size || 0,
+      createdAt: Date.now(),
+      driveUploaded,
+    };
+    setHistoryItems((prev) => [entry, ...prev].slice(0, 150));
+    return entry;
+  };
+
+  // --- Google Drive Helpers ---
+
+  const ensureDriveConnected = async (explicitClientId = null) => {
+    if (driveSession?.accessToken && driveSession.expiresAt > Date.now() + 60_000) {
+      return driveSession;
+    }
+    const cid = explicitClientId || settings.googleDriveClientId;
+    if (!cid?.trim()) {
+      setShowSettings(true);
+      showToast(
+        settings.uiLang === 'km'
+          ? 'សូមដាក់ Google OAuth Client ID ក្នុង Settings ដើម្បីភ្ជាប់ Google Drive 5 TB!'
+          : 'Add your free Google OAuth Client ID in Settings to connect Google Drive!',
+        'error'
+      );
+      return null;
+    }
+    try {
+      const session = await connectGoogleDrive(cid);
+      setDriveSession(session);
+      setLoadingDrive(true);
+      const files = await listDriveFiles(session.accessToken);
+      setDriveFiles(files);
+      setLoadingDrive(false);
+      showToast(
+        settings.uiLang === 'km'
+          ? `ភ្ជាប់ Google Drive (${session.user?.emailAddress || 'OK'}) ជោគជ័យ!`
+          : `Connected Google Drive (${session.user?.emailAddress || 'OK'})!`,
+        'success'
+      );
+      return session;
+    } catch (err) {
+      setLoadingDrive(false);
+      showToast(err.message, 'error');
+      return null;
+    }
+  };
+
+  const handleRefreshDrive = async () => {
+    const session = await ensureDriveConnected();
+    if (!session) return;
+    setLoadingDrive(true);
+    try {
+      const files = await listDriveFiles(session.accessToken);
+      setDriveFiles(files);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setLoadingDrive(false);
+    }
   };
 
   // --- Import Handlers ---
@@ -199,7 +320,7 @@ export default function App() {
       showToast(
         settings.uiLang === 'km'
           ? `រួចរាល់! បំបែកបាន ${result.scenes.length} Scene (${total} ជួរ)`
-          : `Directed ${result.scenes.length} scenes (${total} lines)!`,
+          : `Directed ${result.scenes.length} ${result.scenes.length === 1 ? 'scene' : 'scenes'} (${total} lines)!`,
         'success'
       );
     } catch (err) {
@@ -227,7 +348,7 @@ export default function App() {
     showToast(
       settings.uiLang === 'km'
         ? `ទាញចូល JSON ជោគជ័យ (${extracted.scenes.length} Scene, ${total} ជួរ)!`
-        : `Imported JSON (${extracted.scenes.length} scenes, ${total} lines)!`,
+        : `Imported JSON (${extracted.scenes.length} ${extracted.scenes.length === 1 ? 'scene' : 'scenes'}, ${total} lines)!`,
       'success'
     );
   };
@@ -275,9 +396,26 @@ export default function App() {
         text: line.text,
         voice: voiceId,
         style: line.style,
+        smartBilingualSplit: settings.smartBilingualSplit !== false,
       });
 
+      // Keep lossless WAV inside project IndexedDB so merging stays crystal clear
       await saveAudioBlob(activeProject.id, line.id, blob);
+
+      // Also archive an MP3 (or WAV) copy in History automatically!
+      const histFormat = settings.audioFormat || 'mp3';
+      const histBlob = histFormat === 'wav' ? blob : await wavBlobToMp3Blob(blob);
+      await recordHistoryEntry({
+        kind: 'line',
+        projectId: activeProject.id,
+        projectTitle: activeProject.title,
+        speaker: line.speaker,
+        voice: voiceId,
+        text: line.text,
+        durationSec,
+        format: histFormat,
+        blob: histBlob,
+      });
 
       updateActiveProject((proj) => ({
         ...proj,
@@ -301,7 +439,7 @@ export default function App() {
       }));
 
       if (autoPlay) {
-        playBlob(blob, line.id);
+        playBlob(blob, { lineId: line.id });
       }
       return true;
     } catch (err) {
@@ -362,19 +500,21 @@ export default function App() {
       showToast('Audio not found. Tap Generate to create it.', 'error');
       return;
     }
-    playBlob(blob, lineId);
+    playBlob(blob, { lineId });
   };
 
   const handleDownloadLine = async (sceneNumber, lineNumber, line) => {
-    const blob = await getAudioBlob(activeProject.id, line.id);
-    if (!blob) {
+    const wavBlob = await getAudioBlob(activeProject.id, line.id);
+    if (!wavBlob) {
       showToast('Generate this line first.', 'error');
       return;
     }
+    const fmt = settings.audioFormat || 'mp3';
+    const outBlob = fmt === 'wav' ? wavBlob : await wavBlobToMp3Blob(wavBlob);
     const sPad = String(sceneNumber).padStart(2, '0');
     const lPad = String(lineNumber).padStart(2, '0');
     const spk = sanitizeFilename(line.speaker);
-    downloadBlob(blob, `S${sPad}_L${lPad}_${spk}.wav`);
+    downloadBlob(outBlob, `S${sPad}_L${lPad}_${spk}.${fmt}`);
   };
 
   const handleUpdateLine = (sceneId, lineId, patch) => {
@@ -546,8 +686,9 @@ export default function App() {
         text: sampleText,
         voice: voiceId,
         style: 'warm, clear, natural voice test',
+        smartBilingualSplit: settings.smartBilingualSplit !== false,
       });
-      playBlob(blob, null);
+      playBlob(blob, {});
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -599,7 +740,7 @@ export default function App() {
     }
   };
 
-  // --- Export Handlers ---
+  // --- Export & Studio Quick Merge Handlers ---
 
   const collectOrderedVoicedItems = async () => {
     const items = [];
@@ -629,36 +770,81 @@ export default function App() {
     return items;
   };
 
-  const handleBuildMasterWav = async () => {
-    try {
-      const items = await collectOrderedVoicedItems();
-      if (!items.length) {
-        showToast('No voiced lines found.', 'error');
-        return null;
+  const buildMasterAudio = async (requestedFormat = null) => {
+    const fmt = requestedFormat || settings.audioFormat || 'mp3';
+    const items = await collectOrderedVoicedItems();
+    if (!items.length) {
+      showToast('No voiced lines found.', 'error');
+      return null;
+    }
+    const mergedWav = await mergeWavSegments(items);
+    const durationSec = await getWavDurationSec(mergedWav);
+    const finalBlob = fmt === 'wav' ? mergedWav : await wavBlobToMp3Blob(mergedWav);
+
+    let driveUploaded = false;
+    if (settings.googleDriveAutoBackup && driveSession?.accessToken) {
+      try {
+        const fname = `${sanitizeFilename(activeProject.title)}_master_${Date.now()}.${fmt}`;
+        await uploadFileToDrive(driveSession.accessToken, {
+          filename: fname,
+          blob: finalBlob,
+          mimeType: fmt === 'wav' ? 'audio/wav' : 'audio/mpeg',
+          description: `Master ${fmt.toUpperCase()} (${items.length} lines, ${durationSec.toFixed(1)}s)`,
+        });
+        driveUploaded = true;
+      } catch {
+        // Non-blocking: local master still succeeds
       }
-      const blob = await mergeWavSegments(items);
-      const durationSec = await getWavDurationSec(blob);
+    }
+
+    await recordHistoryEntry({
+      kind: 'master',
+      projectId: activeProject.id,
+      projectTitle: activeProject.title,
+      speaker: `${items.length} lines`,
+      text: items
+        .slice(0, 2)
+        .map((x) => x.text)
+        .join(' · '),
+      durationSec,
+      format: fmt,
+      blob: finalBlob,
+      driveUploaded,
+    });
+
+    return { blob: finalBlob, durationSec, format: fmt, items };
+  };
+
+  const handleQuickMergeDownloadInStudio = async () => {
+    setQuickMerging(true);
+    try {
+      const res = await buildMasterAudio(settings.audioFormat || 'mp3');
+      if (!res) return;
+      const filename = `${sanitizeFilename(activeProject.title)}_master.${res.format}`;
+      downloadBlob(res.blob, filename);
       showToast(
-        settings.uiLang === 'km' ? 'ផ្គុំសំឡេងរួមជោគជ័យ!' : 'Master audio combined!',
+        settings.uiLang === 'km'
+          ? `ផ្គុំ និងទាញយក ${filename} រួចរាល់! (រក្សាទុកក្នុងប្រវត្តិផងដែរ)`
+          : `Combined & downloaded ${filename} (also saved in History)!`,
         'success'
       );
-      return { blob, durationSec };
     } catch (err) {
       showToast(err.message, 'error');
-      return null;
+    } finally {
+      setQuickMerging(false);
     }
   };
 
-  const handleExportZip = async (srtOpts) => {
+  const handleExportZip = async ({ stripTags, includeSpeaker, format }) => {
     try {
       const items = await collectOrderedVoicedItems();
       if (!items.length) {
         showToast('No voiced lines to export.', 'error');
         return;
       }
-      const srt = generateSrtContent(items, srtOpts);
-      await exportLinesAsZip(activeProject.title, items, srt);
-      showToast('ZIP audio pack downloaded!', 'success');
+      const srt = generateSrtContent(items, { stripTags, includeSpeaker });
+      await exportLinesAsZip(activeProject.title, items, srt, format || 'mp3');
+      showToast(`ZIP (${(format || 'mp3').toUpperCase()}) pack downloaded!`, 'success');
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -689,6 +875,199 @@ export default function App() {
     showToast('Project backup saved!', 'success');
   };
 
+  const handleBackupEpisodeToDrive = async ({ stripTags, includeSpeaker, format }) => {
+    const session = await ensureDriveConnected();
+    if (!session) return;
+    try {
+      const res = await buildMasterAudio(format || 'mp3');
+      if (!res) return;
+      const base = sanitizeFilename(activeProject.title);
+      const stamp = new Date().toISOString().slice(0, 10);
+
+      await uploadFileToDrive(session.accessToken, {
+        filename: `${base}_${stamp}.${res.format}`,
+        blob: res.blob,
+        mimeType: res.format === 'wav' ? 'audio/wav' : 'audio/mpeg',
+        description: `Story Voice Studio Master (${res.items.length} lines, ${res.durationSec.toFixed(1)}s)`,
+      });
+
+      const srt = generateSrtContent(res.items, { stripTags, includeSpeaker });
+      await uploadFileToDrive(session.accessToken, {
+        filename: `${base}_${stamp}.srt`,
+        blob: new Blob([srt], { type: 'text/plain;charset=utf-8' }),
+        mimeType: 'text/plain',
+        description: `SRT Subtitles for ${activeProject.title}`,
+      });
+
+      const projPayload = {
+        projectTitle: activeProject.title,
+        contentMode: activeProject.contentMode,
+        languageMode: activeProject.languageMode,
+        cast: activeProject.cast,
+        scenes: activeProject.scenes,
+      };
+      await uploadFileToDrive(session.accessToken, {
+        filename: `${base}_${stamp}_project.json`,
+        blob: new Blob([JSON.stringify(projPayload, null, 2)], { type: 'application/json' }),
+        mimeType: 'application/json',
+        description: `Project backup for ${activeProject.title}`,
+      });
+
+      const refreshed = await listDriveFiles(session.accessToken);
+      setDriveFiles(refreshed);
+      showToast(
+        settings.uiLang === 'km'
+          ? 'រក្សាទុក MP3 + SRT + Project ចូល Google Drive ជោគជ័យ!'
+          : 'Saved Master MP3 + SRT + Project JSON to Google Drive!',
+        'success'
+      );
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  // --- History & Drive Action Handlers ---
+
+  const handlePlayHistoryItem = async (item) => {
+    if (playingHistoryId === item.id) {
+      stopAudioPlayback();
+      return;
+    }
+    const blob = await getHistoryBlob(item.id);
+    if (!blob) {
+      showToast('Local audio file no longer in cache.', 'error');
+      return;
+    }
+    playBlob(blob, { historyId: item.id });
+  };
+
+  const handleDownloadHistoryItem = async (item) => {
+    const blob = await getHistoryBlob(item.id);
+    if (!blob) {
+      showToast('Local audio file no longer in cache.', 'error');
+      return;
+    }
+    const fmt = (item.format || 'mp3').toLowerCase();
+    const base = sanitizeFilename(
+      item.kind === 'master' ? `${item.projectTitle}_master` : `${item.projectTitle}_${item.speaker}`
+    );
+    downloadBlob(blob, `${base}.${fmt}`);
+  };
+
+  const handleUploadHistoryToDrive = async (item) => {
+    const session = await ensureDriveConnected();
+    if (!session) return;
+    setUploadingHistoryId(item.id);
+    try {
+      const blob = await getHistoryBlob(item.id);
+      if (!blob) {
+        showToast('Audio not found in phone cache.', 'error');
+        return;
+      }
+      const fmt = (item.format || 'mp3').toLowerCase();
+      const base = sanitizeFilename(
+        item.kind === 'master' ? `${item.projectTitle}_master` : `${item.projectTitle}_${item.speaker}`
+      );
+      await uploadFileToDrive(session.accessToken, {
+        filename: `${base}.${fmt}`,
+        blob,
+        mimeType: fmt === 'wav' ? 'audio/wav' : 'audio/mpeg',
+        description: `${item.projectTitle} — ${item.speaker || 'Master'}`,
+      });
+      setHistoryItems((prev) =>
+        prev.map((h) => (h.id === item.id ? { ...h, driveUploaded: true } : h))
+      );
+      const refreshed = await listDriveFiles(session.accessToken);
+      setDriveFiles(refreshed);
+      showToast(
+        settings.uiLang === 'km' ? 'ផ្ញើចូល Google Drive ជោគជ័យ!' : 'Uploaded to Google Drive!',
+        'success'
+      );
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setUploadingHistoryId(null);
+    }
+  };
+
+  const handleDeleteHistoryItem = async (id) => {
+    if (playingHistoryId === id) stopAudioPlayback();
+    await deleteHistoryBlob(id);
+    setHistoryItems((prev) => prev.filter((h) => h.id !== id));
+  };
+
+  const handleClearHistory = async () => {
+    stopAudioPlayback();
+    await clearAllHistoryBlobs();
+    setHistoryItems([]);
+    showToast(settings.uiLang === 'km' ? 'បានសម្អាតប្រវត្តិក្នុងទូរស័ព្ទ!' : 'Local history cleared!', 'info');
+  };
+
+  const handlePlayDriveFile = async (file) => {
+    const key = `drive::${file.id}`;
+    if (playingHistoryId === key) {
+      stopAudioPlayback();
+      return;
+    }
+    const session = await ensureDriveConnected();
+    if (!session) return;
+    try {
+      const blob = await downloadDriveFileBlob(session.accessToken, file.id);
+      playBlob(blob, { historyId: key });
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleDownloadDriveFile = async (file) => {
+    const session = await ensureDriveConnected();
+    if (!session) return;
+    try {
+      const blob = await downloadDriveFileBlob(session.accessToken, file.id);
+      downloadBlob(blob, file.name || 'drive_audio.mp3');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleRestoreDriveProject = async (file) => {
+    const session = await ensureDriveConnected();
+    if (!session) return;
+    try {
+      const blob = await downloadDriveFileBlob(session.accessToken, file.id);
+      const text = await blob.text();
+      const parsed = JSON.parse(text);
+      const extracted = extractScenesFromJson(parsed, voiceVault);
+      const restored = {
+        ...createEmptyProject(extracted.projectTitle || file.name.replace(/\.json$/i, '')),
+        contentMode: extracted.contentMode || 'anime',
+        cast: extracted.cast,
+        scenes: extracted.scenes,
+      };
+      setProjects((prev) => [restored, ...prev]);
+      setActiveProjectId(restored.id);
+      setActiveTab('studio');
+      showToast(
+        settings.uiLang === 'km' ? 'ទាញគម្រោងពី Google Drive ជោគជ័យ!' : 'Restored project from Google Drive!',
+        'success'
+      );
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
+  const handleDeleteDriveFile = async (file) => {
+    const session = await ensureDriveConnected();
+    if (!session) return;
+    try {
+      await deleteDriveFile(session.accessToken, file.id);
+      setDriveFiles((prev) => prev.filter((f) => f.id !== file.id));
+      showToast('Deleted from Google Drive.', 'info');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  };
+
   // --- Project Management ---
 
   const handleCreateProject = () => {
@@ -712,6 +1091,16 @@ export default function App() {
     setProjects((prev) => prev.map((p) => (p.id === id ? { ...p, title } : p)));
   };
 
+  const handleOpenProjectFromHistory = (projId) => {
+    if (projects.some((p) => p.id === projId)) {
+      stopAudioPlayback();
+      setActiveProjectId(projId);
+      setActiveTab('studio');
+    } else {
+      showToast('That project was deleted from local projects.', 'error');
+    }
+  };
+
   const allLines = (activeProject?.scenes || []).flatMap((s) => s.lines || []);
   const voicedCount = allLines.filter((l) => l.hasAudio).length;
   const castCount = Object.keys(activeProject?.cast || {}).length;
@@ -721,7 +1110,7 @@ export default function App() {
       <TopBar
         lang={settings.uiLang}
         onToggleLang={() =>
-          setSettings((prev) => ({ ...prev, uiLang: prev.uiLang === 'km' ? 'en' : 'km' }))
+          updateSettings({ uiLang: settings.uiLang === 'km' ? 'en' : 'km' })
         }
         projectTitle={activeProject?.title || 'Story Voice Studio'}
         hasApiKey={Boolean(settings.apiKey?.trim())}
@@ -740,7 +1129,7 @@ export default function App() {
             languageMode={activeProject.languageMode || 'auto'}
             onChangeLanguageMode={(val) => updateActiveProject({ languageMode: val })}
             ttsModel={settings.defaultModel}
-            onChangeTtsModel={(val) => setSettings((prev) => ({ ...prev, defaultModel: val }))}
+            onChangeTtsModel={(val) => updateSettings({ defaultModel: val })}
             isDirecting={isDirecting}
             hasApiKey={Boolean(settings.apiKey?.trim())}
             onOpenSettings={() => setShowSettings(true)}
@@ -755,13 +1144,16 @@ export default function App() {
             lang={settings.uiLang}
             project={activeProject}
             ttsModel={settings.defaultModel}
-            onChangeTtsModel={(val) => setSettings((prev) => ({ ...prev, defaultModel: val }))}
+            audioFormat={settings.audioFormat || 'mp3'}
+            onChangeTtsModel={(val) => updateSettings({ defaultModel: val })}
             playingLineId={playingLineId}
             generatingLineIds={generatingLineIds}
             batchProgress={batchProgress}
+            quickMerging={quickMerging}
             onPlayLine={handlePlayLine}
             onGenerateLine={(sceneId, line) => synthesizeSingleLine(sceneId, line, { autoPlay: true })}
             onDownloadLine={handleDownloadLine}
+            onQuickMergeDownload={handleQuickMergeDownloadInStudio}
             onBatchGenerate={handleBatchGenerate}
             onStopBatch={() => {
               stopBatchRef.current = true;
@@ -794,16 +1186,44 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'history' && (
+          <HistoryTab
+            lang={settings.uiLang}
+            historyItems={historyItems}
+            playingHistoryId={playingHistoryId}
+            driveSession={driveSession}
+            driveFiles={driveFiles}
+            loadingDrive={loadingDrive}
+            uploadingHistoryId={uploadingHistoryId}
+            hasDriveClientId={Boolean(settings.googleDriveClientId?.trim())}
+            onPlayHistoryItem={handlePlayHistoryItem}
+            onDownloadHistoryItem={handleDownloadHistoryItem}
+            onUploadHistoryToDrive={handleUploadHistoryToDrive}
+            onDeleteHistoryItem={handleDeleteHistoryItem}
+            onClearHistory={handleClearHistory}
+            onOpenProject={handleOpenProjectFromHistory}
+            onConnectDrive={() => ensureDriveConnected()}
+            onRefreshDrive={handleRefreshDrive}
+            onPlayDriveFile={handlePlayDriveFile}
+            onDownloadDriveFile={handleDownloadDriveFile}
+            onRestoreDriveProject={handleRestoreDriveProject}
+            onDeleteDriveFile={handleDeleteDriveFile}
+            onOpenSettings={() => setShowSettings(true)}
+          />
+        )}
+
         {activeTab === 'export' && (
           <ExportTab
             lang={settings.uiLang}
             project={activeProject}
             settings={settings}
-            onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
-            onBuildMasterWav={handleBuildMasterWav}
+            driveConnected={Boolean(driveSession?.accessToken)}
+            onUpdateSettings={updateSettings}
+            onBuildMasterAudio={buildMasterAudio}
             onExportZip={handleExportZip}
             onExportSrt={handleExportSrt}
             onExportProjectJson={handleExportProjectJson}
+            onBackupEpisodeToDrive={handleBackupEpisodeToDrive}
           />
         )}
       </main>
@@ -815,18 +1235,28 @@ export default function App() {
         lineCount={allLines.length}
         voicedCount={voicedCount}
         castCount={castCount}
+        historyCount={historyItems.length}
       />
 
       {showSettings && (
         <SettingsModal
           lang={settings.uiLang}
-          apiKey={settings.apiKey}
-          onSaveApiKey={(key) => {
-            setSettings((prev) => ({ ...prev, apiKey: key }));
-            showToast(
-              settings.uiLang === 'km' ? 'បានរក្សាទុក API Key!' : 'API Key saved!',
-              'success'
-            );
+          settings={settings}
+          driveSession={driveSession}
+          onUpdateSettings={(patch) => {
+            updateSettings(patch);
+            if ('apiKey' in patch) {
+              showToast(
+                settings.uiLang === 'km' ? 'បានរក្សាទុកការកំណត់!' : 'Settings saved!',
+                'success'
+              );
+            }
+          }}
+          onConnectDrive={(cid) => ensureDriveConnected(cid)}
+          onDisconnectDrive={() => {
+            setDriveSession(null);
+            setDriveFiles([]);
+            showToast('Disconnected Google Drive.', 'info');
           }}
           onClose={() => setShowSettings(false)}
         />

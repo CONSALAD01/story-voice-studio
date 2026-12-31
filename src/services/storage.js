@@ -1,5 +1,5 @@
 /**
- * Local Storage + IndexedDB persistence layer.
+ * Local Storage + IndexedDB persistence layer (Projects, Audio Clips, History, Voice Vault, Settings).
  * Cleanly isolated so migrating to Firestore + Cloud Storage in the future
  * only requires swapping this module.
  */
@@ -8,18 +8,24 @@ const SETTINGS_KEY = 'svs_settings_v1';
 const PROJECTS_KEY = 'svs_projects_v1';
 const ACTIVE_PROJECT_KEY = 'svs_active_project_v1';
 const VAULT_KEY = 'svs_voice_vault_v1';
+const HISTORY_KEY = 'svs_history_v1';
 
 const DB_NAME = 'StoryVoiceStudioAudioDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const AUDIO_STORE = 'audio_blobs';
+const HISTORY_STORE = 'history_blobs';
 
 export const DEFAULT_SETTINGS = {
   apiKey: '',
   uiLang: 'km',
   defaultModel: 'gemini-3.8-flash-tts',
+  audioFormat: 'mp3',
+  smartBilingualSplit: true,
   lineGapMs: 300,
   sceneGapMs: 700,
   stripTagsInSrt: true,
+  googleDriveClientId: '',
+  googleDriveAutoBackup: false,
 };
 
 export function loadSettings() {
@@ -70,7 +76,22 @@ export function saveVoiceVault(vault) {
   localStorage.setItem(VAULT_KEY, JSON.stringify(vault));
 }
 
-// --- IndexedDB Audio Store ---
+export function loadHistory() {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveHistory(items) {
+  // Keep latest 150 history records in metadata to stay lightweight
+  localStorage.setItem(HISTORY_KEY, JSON.stringify(items.slice(0, 150)));
+}
+
+// --- IndexedDB Audio & History Store ---
 
 function openAudioDB() {
   return new Promise((resolve, reject) => {
@@ -79,6 +100,9 @@ function openAudioDB() {
       const db = req.result;
       if (!db.objectStoreNames.contains(AUDIO_STORE)) {
         db.createObjectStore(AUDIO_STORE);
+      }
+      if (!db.objectStoreNames.contains(HISTORY_STORE)) {
+        db.createObjectStore(HISTORY_STORE);
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -136,6 +160,48 @@ export async function deleteProjectAudios(projectId) {
         cursor.continue();
       }
     };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+// --- History Audio Blobs ---
+
+export async function saveHistoryBlob(historyId, blob) {
+  const db = await openAudioDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(HISTORY_STORE, 'readwrite');
+    tx.objectStore(HISTORY_STORE).put(blob, historyId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function getHistoryBlob(historyId) {
+  const db = await openAudioDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(HISTORY_STORE, 'readonly');
+    const req = tx.objectStore(HISTORY_STORE).get(historyId);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function deleteHistoryBlob(historyId) {
+  const db = await openAudioDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(HISTORY_STORE, 'readwrite');
+    tx.objectStore(HISTORY_STORE).delete(historyId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function clearAllHistoryBlobs() {
+  const db = await openAudioDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(HISTORY_STORE, 'readwrite');
+    tx.objectStore(HISTORY_STORE).clear();
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });

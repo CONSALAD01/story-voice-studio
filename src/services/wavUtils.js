@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { Mp3Encoder } from '@breezystack/lamejs';
 
 export function base64ToUint8Array(base64) {
   const binary = atob(base64);
@@ -11,7 +12,6 @@ export function base64ToUint8Array(base64) {
 
 export function base64ToWavBlob(base64, mimeType = 'audio/wav') {
   const bytes = base64ToUint8Array(base64);
-  // If raw L16 PCM ever arrives without a RIFF header, wrap it as 24kHz mono 16-bit WAV
   const isRiff =
     bytes.length >= 4 &&
     bytes[0] === 0x52 &&
@@ -98,8 +98,8 @@ export function createWavBlobFromPcm(pcmBytes, sampleRate = 24000, numChannels =
   view.setUint32(4, 36 + pcmBytes.byteLength, true);
   writeStr(8, 'WAVE');
   writeStr(12, 'fmt ');
-  view.setUint32(16, 16, true); // PCM chunk size
-  view.setUint16(20, 1, true); // PCM format
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
   view.setUint16(22, numChannels, true);
   view.setUint32(24, sampleRate, true);
   view.setUint32(28, byteRate, true);
@@ -109,6 +109,55 @@ export function createWavBlobFromPcm(pcmBytes, sampleRate = 24000, numChannels =
   view.setUint32(40, pcmBytes.byteLength, true);
 
   return new Blob([header, pcmBytes], { type: 'audio/wav' });
+}
+
+/**
+ * Converts a 16-bit PCM WAV Blob into a crisp 128 kbps MP3 Blob right in the browser.
+ */
+export async function wavBlobToMp3Blob(wavBlob, kbps = 128) {
+  if (wavBlob.type === 'audio/mpeg' || wavBlob.type === 'audio/mp3') {
+    return wavBlob;
+  }
+
+  const arrayBuffer = await wavBlob.arrayBuffer();
+  const { numChannels, sampleRate, pcmBytes } = parseWav(arrayBuffer);
+
+  // Align byte length to 2 bytes per 16-bit sample
+  const alignedLen = pcmBytes.byteLength - (pcmBytes.byteLength % 2);
+  const alignedCopy = new Uint8Array(alignedLen);
+  alignedCopy.set(pcmBytes.subarray(0, alignedLen));
+  const samples = new Int16Array(alignedCopy.buffer);
+
+  const encoder = new Mp3Encoder(numChannels, sampleRate, kbps);
+  const mp3Chunks = [];
+  const blockSize = 1152;
+
+  if (numChannels === 1) {
+    for (let i = 0; i < samples.length; i += blockSize) {
+      const chunk = samples.subarray(i, i + blockSize);
+      const mp3buf = encoder.encodeBuffer(chunk);
+      if (mp3buf.length > 0) mp3Chunks.push(new Uint8Array(mp3buf));
+    }
+  } else {
+    const left = new Int16Array(Math.floor(samples.length / 2));
+    const right = new Int16Array(Math.floor(samples.length / 2));
+    for (let i = 0; i < left.length; i++) {
+      left[i] = samples[i * 2];
+      right[i] = samples[i * 2 + 1];
+    }
+    for (let i = 0; i < left.length; i += blockSize) {
+      const mp3buf = encoder.encodeBuffer(
+        left.subarray(i, i + blockSize),
+        right.subarray(i, i + blockSize)
+      );
+      if (mp3buf.length > 0) mp3Chunks.push(new Uint8Array(mp3buf));
+    }
+  }
+
+  const endBuf = encoder.flush();
+  if (endBuf.length > 0) mp3Chunks.push(new Uint8Array(endBuf));
+
+  return new Blob(mp3Chunks, { type: 'audio/mpeg' });
 }
 
 /**
@@ -174,10 +223,6 @@ function formatSrtTime(totalSeconds) {
   return `${pad(hours)}:${pad(mins)}:${pad(secs)},${pad(ms, 3)}`;
 }
 
-/**
- * Generates an accurate .srt subtitle file from ordered line entries:
- * [{ speaker, text, durationSec, pauseAfterMs }]
- */
 export function generateSrtContent(entries, { stripTags = true, includeSpeaker = false } = {}) {
   let cursorSec = 0;
   const blocks = [];
@@ -201,7 +246,13 @@ export function sanitizeFilename(name) {
   return String(name || 'audio')
     .replace(/[^\p{L}\p{N}_-]+/gu, '_')
     .replace(/^_+|_+$/g, '')
-    .slice(0, 40) || 'clip';
+    .slice(0, 44) || 'clip';
+}
+
+export function formatBytes(bytes) {
+  if (!bytes || bytes <= 0) return '0 KB';
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export function downloadBlob(blob, filename) {
@@ -215,22 +266,27 @@ export function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
-export async function exportLinesAsZip(projectTitle, items, srtContent = null) {
+/**
+ * Exports all generated lines as MP3 (default) or WAV inside a tidy ZIP along with SRT subtitles.
+ */
+export async function exportLinesAsZip(projectTitle, items, srtContent = null, format = 'mp3') {
   const zip = new JSZip();
   const folderName = sanitizeFilename(projectTitle || 'Story_Voice_Studio');
   const folder = zip.folder(folderName);
+  const ext = format === 'wav' ? 'wav' : 'mp3';
 
-  items.forEach((item) => {
+  for (const item of items) {
     const scenePad = String(item.sceneNumber).padStart(2, '0');
     const linePad = String(item.lineIndex).padStart(2, '0');
     const spk = sanitizeFilename(item.speaker);
-    folder.file(`S${scenePad}_L${linePad}_${spk}.wav`, item.blob);
-  });
+    const outBlob = format === 'wav' ? item.blob : await wavBlobToMp3Blob(item.blob);
+    folder.file(`S${scenePad}_L${linePad}_${spk}.${ext}`, outBlob);
+  }
 
   if (srtContent) {
     folder.file(`${folderName}.srt`, srtContent);
   }
 
   const zipBlob = await zip.generateAsync({ type: 'blob' });
-  downloadBlob(zipBlob, `${folderName}_audio_pack.zip`);
+  downloadBlob(zipBlob, `${folderName}_${ext}_pack.zip`);
 }

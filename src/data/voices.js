@@ -42,7 +42,7 @@ export const CONTENT_MODES = [
     id: 'education',
     label: 'Education',
     labelKm: 'អប់រំ / ចំណេះដឹង',
-    defaultModel: 'gemini-3.8-flash-lite-tts',
+    defaultModel: 'gemini-3.8-flash-tts',
     hint: 'Clear documentary storytelling, curiosity hooks & steady pacing',
     hintKm: 'ពន្យល់ច្បាស់ៗ ទាក់ទាញការចង់ដឹង និងល្បឿនល្មមងាយស្តាប់',
     directorPrompt:
@@ -52,11 +52,11 @@ export const CONTENT_MODES = [
     id: 'language',
     label: 'Language Teaching',
     labelKm: 'បង្រៀនភាសា',
-    defaultModel: 'gemini-3.8-flash-lite-tts',
+    defaultModel: 'gemini-3.8-flash-tts',
     hint: 'Slow clear pronunciation, teacher/student roles & repeat pauses',
     hintKm: 'បញ្ចេញសំឡេងច្បាស់ យឺតល្មម មានគ្រូ/សិស្ស និងទុកចន្លោះអានតាម',
     directorPrompt:
-      'Direct as a friendly Language Academy teacher. Separate explanations from target-language practice phrases, use clear patient articulation, and place <long pause> or generous pauseAfterMs after phrases learners should repeat aloud.',
+      'Direct as a friendly Language Academy teacher. Always place Khmer explanations and English practice phrases into SEPARATE clean lines whenever possible so each language is pronounced with 100% native clarity. Place <long pause> or generous pauseAfterMs after phrases learners should repeat aloud.',
   },
 ];
 

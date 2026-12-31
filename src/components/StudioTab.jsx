@@ -14,6 +14,7 @@ import {
   Loader2,
   Sliders,
   Volume2,
+  Layers,
 } from 'lucide-react';
 import { INLINE_VOCAL_TAGS, STYLE_PRESETS, TTS_MODELS } from '../data/voices';
 import { t } from '../data/i18n';
@@ -22,13 +23,16 @@ export default function StudioTab({
   lang,
   project,
   ttsModel,
+  audioFormat,
   onChangeTtsModel,
   playingLineId,
   generatingLineIds,
   batchProgress,
+  quickMerging,
   onPlayLine,
   onGenerateLine,
   onDownloadLine,
+  onQuickMergeDownload,
   onBatchGenerate,
   onStopBatch,
   onUpdateLine,
@@ -47,6 +51,7 @@ export default function StudioTab({
   const voicedCount = allLines.filter((l) => l.hasAudio).length;
   const missingCount = allLines.length - voicedCount;
   const castNames = Object.keys(project.cast || {});
+  const extLabel = audioFormat === 'wav' ? 'WAV' : 'MP3';
 
   if (scenes.length === 0) {
     return (
@@ -68,7 +73,7 @@ export default function StudioTab({
 
   return (
     <section aria-label="Voice Studio">
-      {/* Sticky Batch Control Bar */}
+      {/* Sticky Batch & Quick Merge Control Bar */}
       <div className="batch-bar">
         <div className="batch-bar-top">
           <div className="batch-stats">
@@ -78,7 +83,7 @@ export default function StudioTab({
             <select
               aria-label="TTS Model"
               className="speaker-select"
-              style={{ fontSize: 12, maxWidth: 165 }}
+              style={{ fontSize: 12, maxWidth: 148 }}
               value={ttsModel}
               onChange={(e) => onChangeTtsModel(e.target.value)}
             >
@@ -110,6 +115,25 @@ export default function StudioTab({
                     <Wand2 size={14} />
                     <span>
                       {t(lang, 'generateMissing')} ({missingCount})
+                    </span>
+                  </button>
+                )}
+                {voicedCount > 0 && (
+                  <button
+                    type="button"
+                    id="studio-quick-merge-btn"
+                    className="btn btn-sm btn-sage"
+                    disabled={quickMerging}
+                    onClick={onQuickMergeDownload}
+                    title="Combine all voiced lines and download immediately"
+                  >
+                    {quickMerging ? <Loader2 size={14} className="spin" /> : <Layers size={14} />}
+                    <span>
+                      {quickMerging
+                        ? t(lang, 'mergingAudio')
+                        : audioFormat === 'wav'
+                          ? t(lang, 'mergeAndDownloadWav')
+                          : t(lang, 'mergeAndDownload')}
                     </span>
                   </button>
                 )}
@@ -193,7 +217,6 @@ export default function StudioTab({
                 key={line.id}
                 className={`line-card ${line.hasAudio ? 'is-voiced' : ''} ${isPlaying ? 'is-playing' : ''}`}
               >
-                {/* Line Top Metadata */}
                 <div className="line-top">
                   <div className="line-speaker-row">
                     <span className="line-index">#{String(lIdx + 1).padStart(2, '0')}</span>
@@ -212,7 +235,9 @@ export default function StudioTab({
                         <option value={line.speaker}>{line.speaker}</option>
                       )}
                     </select>
-                    <span className="voice-mini-tag">{voiceId.startsWith('voice_') ? 'Custom Voice' : voiceId}</span>
+                    <span className="voice-mini-tag">
+                      {voiceId.startsWith('voice_') ? 'Custom Voice' : voiceId}
+                    </span>
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -223,7 +248,6 @@ export default function StudioTab({
                   </div>
                 </div>
 
-                {/* Editable Verbatim Line Text */}
                 <textarea
                   className="textarea textarea-line"
                   rows={2}
@@ -232,8 +256,15 @@ export default function StudioTab({
                   placeholder={lang === 'km' ? 'សរសេរពាក្យត្រូវនិយាយ...' : 'Spoken line...'}
                 />
 
-                {/* Compact Tone Preview / Toggle */}
-                <div style={{ marginTop: 7, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div
+                  style={{
+                    marginTop: 7,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                  }}
+                >
                   <button
                     type="button"
                     className="chip"
@@ -255,7 +286,6 @@ export default function StudioTab({
                   </button>
                 </div>
 
-                {/* Expandable Style + Vocal Tag Editor */}
                 {isExpanded && (
                   <div className="line-expand-area">
                     <label className="field-label">{t(lang, 'styleLabel')}</label>
@@ -299,7 +329,6 @@ export default function StudioTab({
                   </div>
                 )}
 
-                {/* Audio & Re-roll Action Row */}
                 <div className="line-controls-row">
                   <div className="line-audio-actions">
                     {line.hasAudio && (
@@ -339,7 +368,7 @@ export default function StudioTab({
                       <button
                         type="button"
                         className="icon-btn ready"
-                        title="Download this line as .wav"
+                        title={`Download this line as .${extLabel.toLowerCase()}`}
                         onClick={() => onDownloadLine(sIdx + 1, lIdx + 1, line)}
                       >
                         <Download size={15} />
