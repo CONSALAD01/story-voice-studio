@@ -351,14 +351,14 @@ export default function ImportTab({
           <span>
             <strong>
               {lang === 'km'
-                ? 'បង្រួមជា 3–4 ប្លុកស្វ័យប្រវត្តិ (Quota Saver)'
-                : 'Auto-Pack into 3–4 Blocks (Quota Saver)'}
+                ? 'បង្រួមសន្សំ Request អតិបរមា (Quota Saver)'
+                : 'Max Request Saver (Auto-Pack ~7–8 min/block)'}
             </strong>
             <br />
             <span style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
               {lang === 'km'
-                ? 'រួម Script វែង ឬ Dialogue 2 តួអង្គឆ្លើយឆ្លងគ្នាទៅជា 3–4 ប្លុកធំ (សន្សំ Quota Free Tier បាន 8× ហើយ Subtitle .srt នៅតែកាត់ជាប្រយោគខ្លីៗ)។'
-                : 'Packs long stories or 2-speaker back-and-forth dialogues into 3–4 blocks (1 request per block), saving up to 8× Free Tier quota.'}
+                ? 'រឿង 1–2 តួអង្គ (≤ 8 នាទី) ប្រើតែ 1 Request! រឿងវែង ឬ 3–5 តួអង្គកាត់តាម 2 តួអង្គ/Request (សុវត្ថិភាពក្រោម 10 នាទី ហើយ Subtitle .srt នៅតែកាត់ជាប្រយោគខ្លីៗ)។'
+                : 'Packs 1–2 speaker stories (≤ 8 min) into 1 request, and longer or 3–5 speaker scripts into minimal 2-speaker blocks safely under the 10m limit.'}
             </span>
           </span>
         </label>

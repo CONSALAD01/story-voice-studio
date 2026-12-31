@@ -323,7 +323,7 @@ PACING RULE: ${pacingRule}
 STRICT OUTPUT RULES:
 1. Reply with ONLY ONE valid JSON code block (\`\`\`json ... \`\`\`) and no extra commentary.
 2. Put ONLY the exact spoken words inside "text" (NEVER include speaker names or stage directions like "(angrily)").
-3. Put sustained emotion, speed, and acting tone ONLY in "style" (always in concise English).
+3. Put ONLY short situational emotion/pace in "style" (2–5 concise English words like "calm storytelling", "tense whisper", "playful chuckle"). NEVER put long character bios or age descriptions in "style" so each speaker's voice stays 100% consistent.
 4. Sparingly insert official English inline vocal tags inside "text" ONLY where natural: <short pause>, <long pause>, <sigh>, <laugh>, <chuckle>, <gasp>, <breath>, <whispers>, <cry>, <giggle>. Keep inline tags in English even for Khmer lines.
 5. Pick each speaker's "voice" ONLY from this exact Gemini 3.8 Studio Voice list:
 ${allowedVoicesList}

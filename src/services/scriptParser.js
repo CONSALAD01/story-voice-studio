@@ -420,16 +420,29 @@ export async function extractDocxText(arrayBuffer) {
  * so a full 10-minute story uses only ~3-4 TTS requests instead of 30-45 (ideal for Free Tier).
  */
 /**
- * Parses an editable multi-speaker dialogue block textarea ("Speaker: text") back into structured turns.
+ * Parses an editable multi-speaker dialogue block textarea ("Speaker: text") back into structured turns
+ * while strictly preserving each speaker's own per-turn style (preventing tone/voice drift across speakers).
  */
-export function parseMultiSpeakerBlockText(rawText, fallbackSpeakers = [], defaultStyle = '') {
+export function parseMultiSpeakerBlockText(
+  rawText,
+  fallbackSpeakers = [],
+  existingTurns = [],
+  userBlockStyleOverride = ''
+) {
   const rows = String(rawText || '')
     .split(/\r?\n/)
     .map((r) => r.trim())
     .filter(Boolean);
 
   const defaultFirst = fallbackSpeakers[0] || 'Narrator';
-  const turns = [];
+  const speakerStyleMap = {};
+  for (const t of existingTurns || []) {
+    if (t?.speaker && t?.style && !speakerStyleMap[t.speaker]) {
+      speakerStyleMap[t.speaker] = t.style;
+    }
+  }
+
+  const rawTurns = [];
   let currentSpeaker = defaultFirst;
 
   for (const row of rows) {
@@ -439,34 +452,45 @@ export function parseMultiSpeakerBlockText(rawText, fallbackSpeakers = [], defau
       const wordCount = candidate.split(/\s+/).filter(Boolean).length;
       if (candidate && wordCount <= 3 && !/[«»"'.!?។,]/.test(candidate)) {
         currentSpeaker = candidate;
-        turns.push({
+        rawTurns.push({
           speaker: currentSpeaker,
           text: m[2].trim(),
-          style: defaultStyle,
         });
         continue;
       }
     }
-    if (turns.length > 0) {
-      turns[turns.length - 1].text += `\n${row}`;
+    if (rawTurns.length > 0) {
+      rawTurns[rawTurns.length - 1].text += `\n${row}`;
     } else {
-      turns.push({
+      rawTurns.push({
         speaker: currentSpeaker,
         text: row,
-        style: defaultStyle,
       });
     }
   }
-  return turns;
+
+  const override = String(userBlockStyleOverride || '').trim();
+  return rawTurns.map((turn, idx) => {
+    const exactPrev = existingTurns?.[idx];
+    const preservedStyle =
+      exactPrev && exactPrev.speaker === turn.speaker && exactPrev.style
+        ? exactPrev.style
+        : speakerStyleMap[turn.speaker] || '';
+    return {
+      speaker: turn.speaker,
+      text: turn.text,
+      style: override || preservedStyle,
+    };
+  });
 }
 
 /**
- * Packs scenes into balanced Free-Tier-friendly episode blocks (~1,800-2,300 chars):
- * - Single-speaker stories (e.g. Horror / Education) -> 3-4 even blocks (Part 1..4)
- * - 2-speaker back-and-forth dialogues -> packed into multi-turn 2-speaker blocks (1 API call per block!)
- * - 3+ speakers -> splits cleanly whenever a 3rd speaker enters while still packing any 2-speaker exchanges
+ * Packs scenes into minimal Free-Tier-friendly episode blocks (~5,200 chars ≈ ~7-8 min, safely under Gemini's 10m 55s / 16,384-token limit):
+ * - Single-speaker stories <= ~7-8 min -> 1 single request! (10-min story -> 2 balanced requests)
+ * - 2-speaker back-and-forth dialogues -> packed into multi-turn 2-speaker blocks (1 API call per block, preserving each turn's own style!)
+ * - 3-5 speakers -> starts a new block only when a 3rd speaker enters (e.g. 5-character 10-min story -> only 4 requests total)
  */
-export function packScenesIntoEpisodeBlocks(scenes, { maxCharsPerBlock = 2200 } = {}) {
+export function packScenesIntoEpisodeBlocks(scenes, { maxCharsPerBlock = 5200 } = {}) {
   const flatItems = [];
   for (const sc of scenes || []) {
     for (const ln of sc.lines || []) {
@@ -485,11 +509,11 @@ export function packScenesIntoEpisodeBlocks(scenes, { maxCharsPerBlock = 2200 } 
 
   const allSpeakers = new Set(flatItems.map((it) => it.line.speaker));
 
-  // Case 1: Single-speaker narration (storytelling, horror, documentary) -> balanced 3-4 blocks
+  // Case 1: Single-speaker narration -> 1 block if <= 5,400 chars (~7.5 min), else 2+ balanced blocks
   if (allSpeakers.size === 1) {
     const totalChars = flatItems.reduce((acc, it) => acc + it.line.text.length, 0);
-    const targetBlocks = Math.max(1, Math.ceil(totalChars / maxCharsPerBlock));
-    const balancedLimit = Math.min(2600, Math.max(900, Math.ceil(totalChars / targetBlocks) + 180));
+    const targetBlocks = totalChars <= 5400 ? 1 : Math.max(2, Math.ceil(totalChars / maxCharsPerBlock));
+    const balancedLimit = Math.min(5600, Math.max(1500, Math.ceil(totalChars / targetBlocks) + 250));
 
     const packedLines = [];
     let bufferTexts = [];
@@ -530,7 +554,7 @@ export function packScenesIntoEpisodeBlocks(scenes, { maxCharsPerBlock = 2200 } 
     if (packedLines.length >= 2) {
       const last = packedLines[packedLines.length - 1];
       const prev = packedLines[packedLines.length - 2];
-      if (last.line.text.length < 500 && prev.line.text.length + 2 + last.line.text.length <= 2700) {
+      if (last.line.text.length < 700 && prev.line.text.length + 2 + last.line.text.length <= 5600) {
         prev.line.text = `${prev.line.text}\n\n${last.line.text}`;
         packedLines.pop();
       }
@@ -550,15 +574,15 @@ export function packScenesIntoEpisodeBlocks(scenes, { maxCharsPerBlock = 2200 } 
       {
         id: makeId('sc'),
         sceneNumber: 1,
-        title: scenes[0]?.title || 'Part 1',
+        title: scenes[0]?.title || 'Full Episode (1 Request)',
         mood: scenes[0]?.mood || '',
         lines: packedLines.map((p) => p.line),
       },
     ];
   }
 
-  // Case 2: Multi-speaker dialogue -> group contiguous turns with <= 2 distinct speakers per block (max ~1,900 chars)
-  const dialogueMaxChars = Math.min(1900, maxCharsPerBlock);
+  // Case 2: Multi-speaker dialogue -> group contiguous turns with <= 2 distinct speakers per block (max ~4,800 chars ≈ ~7 min)
+  const dialogueMaxChars = Math.min(4800, maxCharsPerBlock);
   const packedBlocks = [];
   let bufItems = [];
   let bufSpeakers = new Set();
@@ -599,7 +623,8 @@ export function packScenesIntoEpisodeBlocks(scenes, { maxCharsPerBlock = 2200 } 
           isMultiSpeaker: true,
           turns,
           text: turns.map((t) => `${t.speaker}: ${t.text}`).join('\n\n'),
-          style: first.line.style || 'natural conversational acting',
+          // Keep block-level override empty so each turn strictly keeps its own speaker style!
+          style: '',
           pauseAfterMs: 450,
           takeCount: 0,
           durationSec: 0,
@@ -640,16 +665,16 @@ export function packScenesIntoEpisodeBlocks(scenes, { maxCharsPerBlock = 2200 } 
 }
 
 /**
- * Estimates how many episode blocks a raw script will pack into when Quota Saver is ON.
+ * Estimates how many episode blocks a raw script will pack into when Quota Saver is ON (~5,200 chars / ~7-8 min per block).
  */
-export function estimatePackedBlockCount(rawText, maxCharsPerBlock = 2200) {
+export function estimatePackedBlockCount(rawText, maxCharsPerBlock = 5200) {
   const cleanedLines = String(rawText || '')
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l && !isScriptMetadataLine(l) && !extractTitleFromLine(l));
   const totalChars = cleanedLines.reduce((acc, l) => acc + l.length, 0);
   if (totalChars === 0) return 0;
-  return Math.max(1, Math.ceil(totalChars / maxCharsPerBlock));
+  return totalChars <= 5400 ? 1 : Math.max(2, Math.ceil(totalChars / maxCharsPerBlock));
 }
 
 /**

@@ -552,7 +552,12 @@ export default function App() {
     try {
       let synthResult;
       if (isMulti) {
-        const parsedTurns = parseMultiSpeakerBlockText(line.text, line.speakers, line.style);
+        const parsedTurns = parseMultiSpeakerBlockText(
+          line.text,
+          line.speakers,
+          line.turns || [],
+          line.style
+        );
         synthResult = await synthesizeDialogueTurns({
           apiKey: settings.apiKey,
           model: settings.defaultModel,
@@ -1492,6 +1497,7 @@ export default function App() {
             studioError={studioError}
             onClearStudioError={() => setStudioError('')}
             onChangeTtsModel={(val) => updateSettings({ defaultModel: val })}
+            onUpdateSpeakerVoice={handleUpdateSpeakerVoice}
             playingLineId={playingLineId}
             generatingLineIds={generatingLineIds}
             batchProgress={batchProgress}

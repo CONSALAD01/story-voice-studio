@@ -17,7 +17,15 @@ import {
   Layers,
   X,
 } from 'lucide-react';
-import { INLINE_VOCAL_TAGS, STYLE_PRESETS, TTS_MODELS, formatVoiceShortBadge } from '../data/voices';
+import {
+  INLINE_VOCAL_TAGS,
+  STYLE_PRESETS,
+  TTS_MODELS,
+  PREBUILT_VOICES,
+  getVoiceMeta,
+  pickVoiceByPreference,
+  formatVoiceShortBadge,
+} from '../data/voices';
 import { t } from '../data/i18n';
 
 export default function StudioTab({
@@ -29,6 +37,7 @@ export default function StudioTab({
   studioError,
   onClearStudioError,
   onChangeTtsModel,
+  onUpdateSpeakerVoice,
   playingLineId,
   generatingLineIds,
   batchProgress,
@@ -49,6 +58,7 @@ export default function StudioTab({
   onGoToImport,
 }) {
   const [expandedLineId, setExpandedLineId] = useState(null);
+  const [quickVoiceTarget, setQuickVoiceTarget] = useState(null); // { lineId, speaker }
 
   const scenes = project.scenes || [];
   const allLines = scenes.flatMap((s) => s.lines || []);
@@ -249,12 +259,27 @@ export default function StudioTab({
             const isGenerating = generatingLineIds.has(line.id);
             const isExpanded = expandedLineId === line.id;
             const isMulti = Boolean(line.isMultiSpeaker && Array.isArray(line.speakers) && line.speakers.length >= 2);
-            const voiceId = project.cast?.[line.speaker]?.voice || 'Charon';
-            const multiVoiceSummary = isMulti
-              ? line.speakers
-                  .map((spk) => formatVoiceShortBadge(project.cast?.[spk]?.voice || 'Charon', customStudioVoices))
-                  .join(' · ')
-              : formatVoiceShortBadge(voiceId, customStudioVoices);
+            const cardSpeakers = isMulti ? line.speakers : [line.speaker];
+            const activeQuickSpeaker =
+              quickVoiceTarget && quickVoiceTarget.lineId === line.id ? quickVoiceTarget.speaker : null;
+
+            const toggleQuickVoice = (spk) => {
+              setQuickVoiceTarget((prev) =>
+                prev && prev.lineId === line.id && prev.speaker === spk ? null : { lineId: line.id, speaker: spk }
+              );
+            };
+
+            const activeQuickVoiceId = activeQuickSpeaker
+              ? project.cast?.[activeQuickSpeaker]?.voice || 'Charon'
+              : null;
+            const activeQuickMeta = activeQuickVoiceId
+              ? getVoiceMeta(activeQuickVoiceId, customStudioVoices)
+              : null;
+            const activeQuickGender = activeQuickMeta?.gender === 'female' ? 'female' : 'male';
+            const genderFilteredCustom = customStudioVoices.filter(
+              (v) => !v.gender || v.gender === 'neutral' || v.gender === activeQuickGender
+            );
+            const genderFilteredPrebuilt = PREBUILT_VOICES.filter((v) => v.gender === activeQuickGender);
 
             return (
               <article
@@ -264,21 +289,7 @@ export default function StudioTab({
                 <div className="line-top">
                   <div className="line-speaker-row">
                     <span className="line-index">#{String(lIdx + 1).padStart(2, '0')}</span>
-                    {isMulti ? (
-                      <span
-                        className="speaker-select"
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4,
-                          fontWeight: 700,
-                          fontSize: 12.5,
-                          padding: '4px 9px',
-                        }}
-                      >
-                        {line.speaker}
-                      </span>
-                    ) : (
+                    {!isMulti && (
                       <select
                         className="speaker-select"
                         value={line.speaker}
@@ -295,7 +306,32 @@ export default function StudioTab({
                         )}
                       </select>
                     )}
-                    <span className="voice-mini-tag">{multiVoiceSummary}</span>
+
+                    {cardSpeakers.map((spk) => {
+                      const spkVoice = project.cast?.[spk]?.voice || 'Charon';
+                      const isOpen = activeQuickSpeaker === spk;
+                      return (
+                        <button
+                          key={spk}
+                          type="button"
+                          className={`chip ${isOpen ? 'active' : ''}`}
+                          style={{
+                            padding: '4px 9px',
+                            fontSize: 12,
+                            gap: 4,
+                            minHeight: 28,
+                          }}
+                          title={lang === 'km' ? 'ចុចដើម្បីប្តូរភេទ ឬសំឡេងតួអង្គនេះភ្លាមៗ' : 'Tap to flip Male/Female or swap voice'}
+                          onClick={() => toggleQuickVoice(spk)}
+                        >
+                          <span>
+                            {isMulti ? `${spk}: ` : ''}
+                            {formatVoiceShortBadge(spkVoice, customStudioVoices)}
+                          </span>
+                          <ChevronDown size={12} />
+                        </button>
+                      );
+                    })}
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -310,6 +346,111 @@ export default function StudioTab({
                     {line.takeCount > 0 && <span className="take-badge">Take {line.takeCount}</span>}
                   </div>
                 </div>
+
+                {/* Inline 1-Tap Male/Female & Voice Quick-Swap Drawer */}
+                {activeQuickSpeaker && onUpdateSpeakerVoice && (
+                  <div
+                    className="line-expand-area"
+                    style={{
+                      marginTop: 0,
+                      marginBottom: 8,
+                      padding: '10px 11px',
+                      borderRadius: 10,
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border-subtle)',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        marginBottom: 8,
+                      }}
+                    >
+                      <span style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                        {lang === 'km'
+                          ? `ប្តូរសំឡេងតួ "${activeQuickSpeaker}"`
+                          : `Quick Voice for "${activeQuickSpeaker}"`}
+                      </span>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ width: 24, height: 24 }}
+                        onClick={() => setQuickVoiceTarget(null)}
+                        aria-label="Close voice switcher"
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+
+                    <div className="chip-row" style={{ marginBottom: 8 }}>
+                      <button
+                        type="button"
+                        className={`chip ${activeQuickGender === 'male' ? 'active' : ''}`}
+                        onClick={() => {
+                          if (activeQuickGender !== 'male') {
+                            onUpdateSpeakerVoice(
+                              activeQuickSpeaker,
+                              pickVoiceByPreference({ gender: 'male', ageGroup: 'adult' })
+                            );
+                          }
+                        }}
+                      >
+                        ♂ {lang === 'km' ? 'ប្រុស (Male)' : 'Male'}
+                      </button>
+                      <button
+                        type="button"
+                        className={`chip ${activeQuickGender === 'female' ? 'active' : ''}`}
+                        onClick={() => {
+                          if (activeQuickGender !== 'female') {
+                            onUpdateSpeakerVoice(
+                              activeQuickSpeaker,
+                              pickVoiceByPreference({ gender: 'female', ageGroup: 'adult' })
+                            );
+                          }
+                        }}
+                      >
+                        ♀ {lang === 'km' ? 'ស្រី (Female)' : 'Female'}
+                      </button>
+                    </div>
+
+                    <select
+                      className="select"
+                      style={{ fontSize: 13, padding: '7px 10px' }}
+                      value={activeQuickVoiceId || 'Charon'}
+                      onChange={(e) => onUpdateSpeakerVoice(activeQuickSpeaker, e.target.value)}
+                    >
+                      {genderFilteredCustom.length > 0 && (
+                        <optgroup label={lang === 'km' ? 'សំឡេងផ្ទាល់ខ្លួន (Kid / Elder)' : 'My Custom Voices'}>
+                          {genderFilteredCustom.map((cv) => (
+                            <option key={cv.id} value={cv.id}>
+                              ★ {cv.gender === 'female' ? '♀' : '♂'} {cv.displayName} ({cv.ageGroup || cv.trait})
+                            </option>
+                          ))}
+                        </optgroup>
+                      )}
+                      <optgroup
+                        label={
+                          activeQuickGender === 'female'
+                            ? lang === 'km'
+                              ? 'សំឡេងស្រី (14)'
+                              : 'Female Voices (14)'
+                            : lang === 'km'
+                              ? 'សំឡេងប្រុស (16)'
+                              : 'Male Voices (16)'
+                        }
+                      >
+                        {genderFilteredPrebuilt.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.gender === 'female' ? '♀' : '♂'} {v.id} — {v.ageTag} · {v.trait}
+                          </option>
+                        ))}
+                      </optgroup>
+                    </select>
+                  </div>
+                )}
 
                 <textarea
                   className="textarea textarea-line"
