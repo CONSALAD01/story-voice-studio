@@ -32,11 +32,15 @@ import {
   buildGeminiProDirectorPrompt,
   directScriptWithAI,
   synthesizeLine,
+  synthesizeDialogueTurns,
+  designCustomVoice,
   listCustomStudioVoices,
 } from './services/geminiClient';
 import {
   detectJsonScript,
   extractScenesFromJson,
+  packScenesIntoEpisodeBlocks,
+  parseMultiSpeakerBlockText,
   quickSplitRawScript,
   makeId,
 } from './services/scriptParser';
@@ -98,8 +102,17 @@ export default function App() {
   const [playingLineId, setPlayingLineId] = useState(null);
   const [playingHistoryId, setPlayingHistoryId] = useState(null);
   const [testingVoiceId, setTestingVoiceId] = useState(null);
-  const [customStudioVoices, setCustomStudioVoices] = useState([]);
+  const [customStudioVoices, setCustomStudioVoices] = useState(() => {
+    try {
+      const saved = localStorage.getItem('svs_custom_voices_v1');
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
   const [syncingVoices, setSyncingVoices] = useState(false);
+  const [designingVoice, setDesigningVoice] = useState(false);
 
   // Google Drive 5 TB Cloud Session
   const [driveSession, setDriveSession] = useState(null);
@@ -137,6 +150,14 @@ export default function App() {
   useEffect(() => {
     saveHistory(historyItems);
   }, [historyItems]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('svs_custom_voices_v1', JSON.stringify(customStudioVoices));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [customStudioVoices]);
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -299,6 +320,8 @@ export default function App() {
       contentMode: activeProject.contentMode,
       languageMode: activeProject.languageMode,
       quotaSaver: Boolean(settings.quotaSaver),
+      narratorGender: settings.preferredNarratorGender || 'male',
+      narratorAge: settings.preferredNarratorAge || 'adult',
       voiceVault,
     });
     try {
@@ -389,21 +412,28 @@ export default function App() {
         contentMode: activeProject.contentMode,
         languageMode: activeProject.languageMode,
         quotaSaver: Boolean(settings.quotaSaver),
+        narratorGender: settings.preferredNarratorGender || 'male',
+        narratorAge: settings.preferredNarratorAge || 'adult',
         voiceVault,
       });
+
+      const finalScenes =
+        settings.quotaSaver && result.scenes.reduce((acc, s) => acc + s.lines.length, 0) > 4
+          ? packScenesIntoEpisodeBlocks(result.scenes)
+          : result.scenes;
 
       await deleteProjectAudios(activeProject.id);
       updateActiveProject({
         title: result.projectTitle || activeProject.title,
         cast: result.cast,
-        scenes: result.scenes,
+        scenes: finalScenes,
       });
       setActiveTab('studio');
-      const total = result.scenes.reduce((acc, s) => acc + s.lines.length, 0);
+      const total = finalScenes.reduce((acc, s) => acc + s.lines.length, 0);
       showToast(
         settings.uiLang === 'km'
-          ? `រួចរាល់! បំបែកបាន ${result.scenes.length} Scene (${total} ជួរ)`
-          : `Directed ${result.scenes.length} ${result.scenes.length === 1 ? 'scene' : 'scenes'} (${total} lines)!`,
+          ? `រួចរាល់! បំបែកបាន ${finalScenes.length} Scene (${total} ជួរ)`
+          : `Directed ${finalScenes.length} ${finalScenes.length === 1 ? 'scene' : 'scenes'} (${total} lines)!`,
         'success'
       );
     } catch (err) {
@@ -420,19 +450,25 @@ export default function App() {
       showToast('Could not find spoken lines in this JSON. Try AI Split instead.', 'error');
       return;
     }
+    const rawCount = extracted.scenes.reduce((acc, s) => acc + s.lines.length, 0);
+    const finalScenes =
+      settings.quotaSaver && rawCount > 4
+        ? packScenesIntoEpisodeBlocks(extracted.scenes)
+        : extracted.scenes;
+
     await deleteProjectAudios(activeProject.id);
     updateActiveProject({
       title: extracted.projectTitle || activeProject.title,
       contentMode: extracted.contentMode || activeProject.contentMode,
       cast: extracted.cast,
-      scenes: extracted.scenes,
+      scenes: finalScenes,
     });
     setActiveTab('studio');
-    const total = extracted.scenes.reduce((acc, s) => acc + s.lines.length, 0);
+    const total = finalScenes.reduce((acc, s) => acc + s.lines.length, 0);
     showToast(
       settings.uiLang === 'km'
-        ? `ទាញចូល JSON ជោគជ័យ (${extracted.scenes.length} Scene, ${total} ជួរ)!`
-        : `Imported JSON (${extracted.scenes.length} ${extracted.scenes.length === 1 ? 'scene' : 'scenes'}, ${total} lines)!`,
+        ? `ទាញចូល JSON ជោគជ័យ (${finalScenes.length} Scene, ${total} ប្លុក/ជួរ)!`
+        : `Imported JSON (${finalScenes.length} ${finalScenes.length === 1 ? 'scene' : 'scenes'}, ${total} blocks)!`,
       'success'
     );
   };
@@ -464,6 +500,8 @@ export default function App() {
     const extracted = quickSplitRawScript(activeProject.rawScript, voiceVault, {
       quotaSaver: Boolean(settings.quotaSaver),
       contentMode: activeProject.contentMode || 'drama',
+      narratorGender: settings.preferredNarratorGender || 'male',
+      narratorAge: settings.preferredNarratorAge || 'adult',
     });
     if (!extracted.scenes.length) {
       showToast('Paste some lines first.', 'error');
@@ -507,18 +545,33 @@ export default function App() {
       return { ok: false, isRateLimit: false };
     }
 
-    const voiceId = activeProject.cast?.[line.speaker]?.voice || 'Kore';
+    const isMulti = Boolean(line.isMultiSpeaker && Array.isArray(line.speakers) && line.speakers.length >= 2);
+    const voiceId = activeProject.cast?.[line.speaker]?.voice || 'Charon';
 
     setGeneratingLineIds((prev) => new Set(prev).add(line.id));
     try {
-      const { blob, durationSec } = await synthesizeLine({
-        apiKey: settings.apiKey,
-        model: settings.defaultModel,
-        text: line.text,
-        voice: voiceId,
-        style: line.style,
-        smartBilingualSplit: settings.smartBilingualSplit !== false,
-      });
+      let synthResult;
+      if (isMulti) {
+        const parsedTurns = parseMultiSpeakerBlockText(line.text, line.speakers, line.style);
+        synthResult = await synthesizeDialogueTurns({
+          apiKey: settings.apiKey,
+          model: settings.defaultModel,
+          turns: parsedTurns,
+          castMap: activeProject.cast || {},
+          smartBilingualSplit: settings.smartBilingualSplit !== false,
+        });
+      } else {
+        synthResult = await synthesizeLine({
+          apiKey: settings.apiKey,
+          model: settings.defaultModel,
+          text: line.text,
+          voice: voiceId,
+          style: line.style,
+          smartBilingualSplit: settings.smartBilingualSplit !== false,
+        });
+      }
+
+      const { blob, durationSec } = synthResult;
 
       // Keep lossless WAV inside project IndexedDB so merging stays crystal clear
       await saveAudioBlob(activeProject.id, line.id, blob);
@@ -912,6 +965,60 @@ export default function App() {
       showToast(err.message, 'error');
     } finally {
       setSyncingVoices(false);
+    }
+  };
+
+  const handleDesignVoice = async ({
+    displayName,
+    gender,
+    ageGroup,
+    prompt,
+    assignToSpeaker = '',
+  }) => {
+    if (!settings.apiKey.trim()) {
+      setShowSettings(true);
+      showToast(
+        settings.uiLang === 'km'
+          ? 'សូមដាក់ API Key ជាមុនសិន!'
+          : 'Please add your API Key first!',
+        'error'
+      );
+      return;
+    }
+    setDesigningVoice(true);
+    try {
+      const { voice, previewBlob } = await designCustomVoice({
+        apiKey: settings.apiKey,
+        displayName,
+        gender,
+        ageGroup,
+        prompt,
+      });
+
+      setCustomStudioVoices((prev) => [voice, ...prev.filter((v) => v.id !== voice.id)]);
+
+      if (assignToSpeaker) {
+        handleUpdateSpeakerVoice(assignToSpeaker, voice.id);
+      }
+
+      if (previewBlob) {
+        playBlob(previewBlob, {});
+      }
+
+      showToast(
+        settings.uiLang === 'km'
+          ? assignToSpeaker
+            ? `បង្កើតសំឡេង "${voice.displayName}" និងដាក់ឲ្យតួ ${assignToSpeaker} រួចរាល់!`
+            : `បង្កើតសំឡេង "${voice.displayName}" រួចរាល់!`
+          : assignToSpeaker
+            ? `Created "${voice.displayName}" and assigned to ${assignToSpeaker}!`
+            : `Created custom voice "${voice.displayName}"!`,
+        'success'
+      );
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      setDesigningVoice(false);
     }
   };
 
@@ -1356,6 +1463,11 @@ export default function App() {
             onChangeLanguageMode={(val) => updateActiveProject({ languageMode: val })}
             ttsModel={settings.defaultModel}
             onChangeTtsModel={(val) => updateSettings({ defaultModel: val })}
+            narratorGender={settings.preferredNarratorGender || 'male'}
+            onChangeNarratorGender={(val) => updateSettings({ preferredNarratorGender: val })}
+            narratorAge={settings.preferredNarratorAge || 'adult'}
+            onChangeNarratorAge={(val) => updateSettings({ preferredNarratorAge: val })}
+            onGoToCast={() => setActiveTab('cast')}
             quotaSaver={Boolean(settings.quotaSaver)}
             onChangeQuotaSaver={(val) => updateSettings({ quotaSaver: val })}
             directorError={directorError}
@@ -1374,6 +1486,7 @@ export default function App() {
           <StudioTab
             lang={settings.uiLang}
             project={activeProject}
+            customStudioVoices={customStudioVoices}
             ttsModel={settings.defaultModel}
             audioFormat={settings.audioFormat || 'mp3'}
             studioError={studioError}
@@ -1410,12 +1523,14 @@ export default function App() {
             customStudioVoices={customStudioVoices}
             testingVoiceId={testingVoiceId}
             syncingVoices={syncingVoices}
+            designingVoice={designingVoice}
             onUpdateSpeakerVoice={handleUpdateSpeakerVoice}
             onAddSpeaker={handleAddSpeaker}
             onTestVoice={handleTestVoice}
             onSaveToVault={handleSaveToVault}
             onRemoveFromVault={handleRemoveFromVault}
             onSyncStudioVoices={handleSyncStudioVoices}
+            onDesignVoice={handleDesignVoice}
           />
         )}
 

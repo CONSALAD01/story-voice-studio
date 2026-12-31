@@ -1,18 +1,29 @@
 import JSZip from 'jszip';
-import { PREBUILT_VOICES } from '../data/voices';
+import { PREBUILT_VOICES, pickVoiceByPreference } from '../data/voices';
 
 export function makeId(prefix = 'id') {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
-const DEFAULT_VOICE_CYCLE = ['Aoede', 'Puck', 'Kore', 'Charon', 'Leda', 'Orus', 'Sulafat', 'Fenrir'];
-
-function pickFallbackVoice(speakerName, index, voiceVault = {}) {
+function pickFallbackVoice(
+  speakerName,
+  index,
+  voiceVault = {},
+  { narratorGender = 'male', narratorAge = 'adult' } = {}
+) {
   const key = String(speakerName || '').trim().toLowerCase();
   if (key && voiceVault[key]?.voice) {
     return voiceVault[key].voice;
   }
-  return DEFAULT_VOICE_CYCLE[index % DEFAULT_VOICE_CYCLE.length];
+  // If index === 0 (primary narrator/first speaker), strictly honor user's chosen gender & age
+  if (index === 0) {
+    return pickVoiceByPreference({ gender: narratorGender, ageGroup: narratorAge, index: 0 });
+  }
+  // Alternate gender cleanly for additional characters so dialogues have natural contrast
+  const altGender = index % 2 === 1
+    ? (narratorGender === 'male' ? 'female' : 'male')
+    : narratorGender;
+  return pickVoiceByPreference({ gender: altGender, ageGroup: narratorAge, index: Math.floor(index / 2) });
 }
 
 function isValidPrebuiltOrCustomVoice(v) {
@@ -408,6 +419,53 @@ export async function extractDocxText(arrayBuffer) {
  * Packs consecutive lines by the same speaker into balanced 3-4 minute blocks (~1,800-2,300 chars)
  * so a full 10-minute story uses only ~3-4 TTS requests instead of 30-45 (ideal for Free Tier).
  */
+/**
+ * Parses an editable multi-speaker dialogue block textarea ("Speaker: text") back into structured turns.
+ */
+export function parseMultiSpeakerBlockText(rawText, fallbackSpeakers = [], defaultStyle = '') {
+  const rows = String(rawText || '')
+    .split(/\r?\n/)
+    .map((r) => r.trim())
+    .filter(Boolean);
+
+  const defaultFirst = fallbackSpeakers[0] || 'Narrator';
+  const turns = [];
+  let currentSpeaker = defaultFirst;
+
+  for (const row of rows) {
+    const m = row.match(/^([^:：៖]{1,24})[:：]\s*(.+)$/);
+    if (m) {
+      const candidate = m[1].trim();
+      const wordCount = candidate.split(/\s+/).filter(Boolean).length;
+      if (candidate && wordCount <= 3 && !/[«»"'.!?។,]/.test(candidate)) {
+        currentSpeaker = candidate;
+        turns.push({
+          speaker: currentSpeaker,
+          text: m[2].trim(),
+          style: defaultStyle,
+        });
+        continue;
+      }
+    }
+    if (turns.length > 0) {
+      turns[turns.length - 1].text += `\n${row}`;
+    } else {
+      turns.push({
+        speaker: currentSpeaker,
+        text: row,
+        style: defaultStyle,
+      });
+    }
+  }
+  return turns;
+}
+
+/**
+ * Packs scenes into balanced Free-Tier-friendly episode blocks (~1,800-2,300 chars):
+ * - Single-speaker stories (e.g. Horror / Education) -> 3-4 even blocks (Part 1..4)
+ * - 2-speaker back-and-forth dialogues -> packed into multi-turn 2-speaker blocks (1 API call per block!)
+ * - 3+ speakers -> splits cleanly whenever a 3rd speaker enters while still packing any 2-speaker exchanges
+ */
 export function packScenesIntoEpisodeBlocks(scenes, { maxCharsPerBlock = 2200 } = {}) {
   const flatItems = [];
   for (const sc of scenes || []) {
@@ -425,39 +483,22 @@ export function packScenesIntoEpisodeBlocks(scenes, { maxCharsPerBlock = 2200 } 
 
   if (flatItems.length <= 1) return scenes;
 
-  // Group into contiguous runs of the same speaker first
-  const speakerRuns = [];
-  for (const item of flatItems) {
-    const lastRun = speakerRuns[speakerRuns.length - 1];
-    if (lastRun && lastRun.speaker === item.line.speaker) {
-      lastRun.items.push(item);
-    } else {
-      speakerRuns.push({
-        speaker: item.line.speaker,
-        items: [item],
-      });
-    }
-  }
+  const allSpeakers = new Set(flatItems.map((it) => it.line.speaker));
 
-  const packedLines = [];
+  // Case 1: Single-speaker narration (storytelling, horror, documentary) -> balanced 3-4 blocks
+  if (allSpeakers.size === 1) {
+    const totalChars = flatItems.reduce((acc, it) => acc + it.line.text.length, 0);
+    const targetBlocks = Math.max(1, Math.ceil(totalChars / maxCharsPerBlock));
+    const balancedLimit = Math.min(2600, Math.max(900, Math.ceil(totalChars / targetBlocks) + 180));
 
-  for (const run of speakerRuns) {
-    const runTotalChars = run.items.reduce((acc, it) => acc + it.line.text.length, 0);
-    // Compute a balanced block size so e.g. 7,500 chars becomes 4 even ~1,900-char blocks instead of 3 big + 1 tiny
-    const targetBlocks = Math.max(1, Math.ceil(runTotalChars / maxCharsPerBlock));
-    const balancedLimit = Math.min(
-      2600,
-      Math.max(900, Math.ceil(runTotalChars / targetBlocks) + 180)
-    );
-
+    const packedLines = [];
     let bufferTexts = [];
     let bufferLen = 0;
     let firstItem = null;
 
-    const flushBuffer = () => {
+    const flush = () => {
       if (!bufferTexts.length || !firstItem) return;
       packedLines.push({
-        sceneTitle: firstItem.sceneTitle,
         mood: firstItem.mood,
         line: {
           ...firstItem.line,
@@ -474,52 +515,126 @@ export function packScenesIntoEpisodeBlocks(scenes, { maxCharsPerBlock = 2200 } 
       firstItem = null;
     };
 
-    for (const item of run.items) {
+    for (const item of flatItems) {
       const txt = item.line.text.trim();
       const nextLen = bufferLen + (bufferLen > 0 ? 2 : 0) + txt.length;
       if (bufferTexts.length > 0 && nextLen > balancedLimit) {
-        flushBuffer();
+        flush();
       }
       if (!firstItem) firstItem = item;
       bufferTexts.push(txt);
       bufferLen += (bufferLen > 0 ? 2 : 0) + txt.length;
     }
-    flushBuffer();
+    flush();
 
-    // Avoid a tiny orphan last block (e.g. final 140-char closing paragraph) when it fits safely in the previous block
     if (packedLines.length >= 2) {
       const last = packedLines[packedLines.length - 1];
       const prev = packedLines[packedLines.length - 2];
-      if (
-        last.line.speaker === prev.line.speaker &&
-        last.line.text.length < 500 &&
-        prev.line.text.length + 2 + last.line.text.length <= 2700
-      ) {
+      if (last.line.text.length < 500 && prev.line.text.length + 2 + last.line.text.length <= 2700) {
         prev.line.text = `${prev.line.text}\n\n${last.line.text}`;
         packedLines.pop();
       }
     }
+
+    if (packedLines.length > 1) {
+      return packedLines.map((item, idx) => ({
+        id: makeId('sc'),
+        sceneNumber: idx + 1,
+        title: `Part ${idx + 1} / ${packedLines.length}`,
+        mood: item.mood || '',
+        lines: [item.line],
+      }));
+    }
+
+    return [
+      {
+        id: makeId('sc'),
+        sceneNumber: 1,
+        title: scenes[0]?.title || 'Part 1',
+        mood: scenes[0]?.mood || '',
+        lines: packedLines.map((p) => p.line),
+      },
+    ];
   }
 
-  // If everything belongs to 1 single narrator (e.g. storytelling/horror/education), label cleanly as Part 1..N
-  const uniqueSpeakers = new Set(packedLines.map((p) => p.line.speaker));
-  if (uniqueSpeakers.size === 1 && packedLines.length > 1) {
-    return packedLines.map((item, idx) => ({
-      id: makeId('sc'),
-      sceneNumber: idx + 1,
-      title: `Part ${idx + 1} / ${packedLines.length}`,
-      mood: item.mood || '',
-      lines: [item.line],
-    }));
+  // Case 2: Multi-speaker dialogue -> group contiguous turns with <= 2 distinct speakers per block (max ~1,900 chars)
+  const dialogueMaxChars = Math.min(1900, maxCharsPerBlock);
+  const packedBlocks = [];
+  let bufItems = [];
+  let bufSpeakers = new Set();
+  let bufChars = 0;
+
+  const flushDialogue = () => {
+    if (!bufItems.length) return;
+    const spkList = [...bufSpeakers];
+    const first = bufItems[0];
+
+    if (spkList.length === 1) {
+      packedBlocks.push({
+        sceneTitle: first.sceneTitle,
+        mood: first.mood,
+        line: {
+          ...first.line,
+          id: makeId('ln'),
+          text: bufItems.map((it) => it.line.text.trim()).join('\n\n'),
+          pauseAfterMs: Math.max(400, Number(first.line.pauseAfterMs) || 400),
+          takeCount: 0,
+          durationSec: 0,
+          hasAudio: false,
+        },
+      });
+    } else {
+      const turns = bufItems.map((it) => ({
+        speaker: it.line.speaker,
+        text: it.line.text.trim(),
+        style: it.line.style || '',
+      }));
+      packedBlocks.push({
+        sceneTitle: first.sceneTitle,
+        mood: first.mood,
+        line: {
+          id: makeId('ln'),
+          speaker: `${spkList[0]} + ${spkList[1]}`,
+          speakers: spkList,
+          isMultiSpeaker: true,
+          turns,
+          text: turns.map((t) => `${t.speaker}: ${t.text}`).join('\n\n'),
+          style: first.line.style || 'natural conversational acting',
+          pauseAfterMs: 450,
+          takeCount: 0,
+          durationSec: 0,
+          hasAudio: false,
+        },
+      });
+    }
+
+    bufItems = [];
+    bufSpeakers = new Set();
+    bufChars = 0;
+  };
+
+  for (const item of flatItems) {
+    const spk = item.line.speaker;
+    const txtLen = item.line.text.trim().length;
+    const wouldExceedSpeakers = !bufSpeakers.has(spk) && bufSpeakers.size >= 2;
+    const wouldExceedChars = bufItems.length > 0 && bufChars + txtLen > dialogueMaxChars;
+
+    if (wouldExceedSpeakers || wouldExceedChars) {
+      flushDialogue();
+    }
+    bufItems.push(item);
+    bufSpeakers.add(spk);
+    bufChars += txtLen;
   }
+  flushDialogue();
 
   return [
     {
       id: makeId('sc'),
       sceneNumber: 1,
-      title: scenes[0]?.title || 'Packed Episode',
+      title: scenes[0]?.title || 'Dialogue Episode',
       mood: scenes[0]?.mood || '',
-      lines: packedLines.map((p) => p.line),
+      lines: packedBlocks.map((b) => b.line),
     },
   ];
 }
@@ -542,12 +657,18 @@ export function estimatePackedBlockCount(rawText, maxCharsPerBlock = 2200) {
  *   Scene 1: Title
  *   Speaker: Line of dialogue
  *   or plain multi-paragraph Khmer/English storytelling scripts (.docx / .txt).
- * Works instantly without using any API tokens, and auto-packs into 3-4 blocks when quotaSaver is ON.
+ * Works instantly without using any API tokens, honors chosen narrator gender/age,
+ * and auto-packs single-narrator or 2-speaker dialogues into minimal blocks when quotaSaver is ON.
  */
 export function quickSplitRawScript(
   rawText,
   voiceVault = {},
-  { quotaSaver = false, contentMode = 'drama' } = {}
+  {
+    quotaSaver = false,
+    contentMode = 'drama',
+    narratorGender = 'male',
+    narratorAge = 'adult',
+  } = {}
 ) {
   const linesRaw = String(rawText || '')
     .split(/\r?\n/)
@@ -566,7 +687,10 @@ export function quickSplitRawScript(
       cast[clean] = {
         name: clean,
         role: '',
-        voice: pickFallbackVoice(clean, speakerIdx++, voiceVault),
+        voice: pickFallbackVoice(clean, speakerIdx++, voiceVault, {
+          narratorGender,
+          narratorAge,
+        }),
       };
     }
     return clean;

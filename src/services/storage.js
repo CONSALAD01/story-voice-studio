@@ -27,6 +27,8 @@ export const DEFAULT_SETTINGS = {
   googleDriveClientId: '',
   googleDriveAutoBackup: false,
   quotaSaver: true,
+  preferredNarratorGender: 'male',
+  preferredNarratorAge: 'adult',
 };
 
 export function loadSettings() {

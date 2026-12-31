@@ -287,10 +287,14 @@ export function buildGeminiProDirectorPrompt({
   contentMode = 'anime',
   languageMode = 'auto',
   quotaSaver = false,
+  narratorGender = 'male',
+  narratorAge = 'adult',
   voiceVault = {},
 }) {
   const modeObj = CONTENT_MODES.find((m) => m.id === contentMode) || CONTENT_MODES[0];
-  const allowedVoicesList = PREBUILT_VOICES.map((v) => `${v.id} (${v.trait}: ${v.bestFor})`).join('\n');
+  const allowedVoicesList = PREBUILT_VOICES.map(
+    (v) => `${v.id} (${v.gender}, ${v.ageTag}, ${v.trait}: ${v.bestFor})`
+  ).join('\n');
   const vaultSummary = Object.entries(voiceVault)
     .map(([k, v]) => `- ${v.name || k}: "${v.voice}"`)
     .join('\n');
@@ -312,6 +316,7 @@ export function buildGeminiProDirectorPrompt({
 
 CONTENT TYPE: ${modeObj.label}
 DIRECTION STYLE: ${modeObj.directorPrompt}
+PREFERRED NARRATOR VOICE: ${narratorGender} (${narratorAge}) — match each character's gender strictly using the male/female labels below!
 LANGUAGE RULE: ${languageRule}
 PACING RULE: ${pacingRule}
 
@@ -330,7 +335,7 @@ EXACT JSON FORMAT TO RETURN:
   "projectTitle": "Short Episode Title",
   "contentMode": "${modeObj.id}",
   "cast": [
-    { "name": "Narrator", "role": "Warm storyteller", "voice": "Aoede" }
+    { "name": "Narrator", "role": "Warm storyteller", "voice": "${narratorGender === 'female' ? 'Aoede' : 'Charon'}" }
   ],
   "scenes": [
     {
@@ -340,7 +345,7 @@ EXACT JSON FORMAT TO RETURN:
       "lines": [
         {
           "speaker": "Narrator",
-          "voice": "Aoede",
+          "voice": "${narratorGender === 'female' ? 'Aoede' : 'Charon'}",
           "style": "warm, clear storytelling voice at a steady pace",
           "text": "Exact spoken words here...",
           "pauseAfterMs": 350
@@ -368,10 +373,14 @@ export async function directScriptWithAI({
   contentMode = 'anime',
   languageMode = 'auto',
   quotaSaver = false,
+  narratorGender = 'male',
+  narratorAge = 'adult',
   voiceVault = {},
 }) {
   const modeObj = CONTENT_MODES.find((m) => m.id === contentMode) || CONTENT_MODES[0];
-  const allowedVoicesList = PREBUILT_VOICES.map((v) => `${v.id} (${v.trait}: ${v.bestFor})`).join('\n');
+  const allowedVoicesList = PREBUILT_VOICES.map(
+    (v) => `${v.id} (${v.gender}, ${v.ageTag}, ${v.trait}: ${v.bestFor})`
+  ).join('\n');
   const vaultSummary = Object.entries(voiceVault)
     .map(([k, v]) => `- ${v.name || k}: use voice "${v.voice}"`)
     .join('\n');
@@ -393,6 +402,7 @@ export async function directScriptWithAI({
 
 CONTENT MODE: ${modeObj.label}
 DIRECTION STYLE: ${modeObj.directorPrompt}
+PREFERRED NARRATOR VOICE: ${narratorGender} (${narratorAge}) — match character genders strictly using the male/female voice tags below.
 
 LANGUAGE RULE:
 ${languageRule}
@@ -635,6 +645,210 @@ export async function synthesizeLine({
   }
 }
 
+/**
+ * Synthesizes a multi-speaker dialogue block (up to 2 speakers in 1 SINGLE native Gemini 3.8 TTS API request!).
+ * Automatically falls back to lossless per-turn stitching if either speaker uses a custom voice_... ID
+ * or if more than 2 distinct speakers appear.
+ */
+export async function synthesizeDialogueTurns({
+  apiKey,
+  model = HIGH_FIDELITY_TTS_MODEL,
+  turns = [],
+  castMap = {},
+  smartBilingualSplit = true,
+}) {
+  try {
+    const cleanTurns = (turns || [])
+      .map((t) => ({
+        speaker: String(t.speaker || 'Narrator').trim() || 'Narrator',
+        text: String(t.text || '').trim(),
+        style: String(t.style || '').trim(),
+      }))
+      .filter((t) => t.text.length > 0);
+
+    if (cleanTurns.length === 0) {
+      throw new Error('Dialogue block has no spoken text.');
+    }
+
+    const uniqueSpeakers = [...new Set(cleanTurns.map((t) => t.speaker))];
+    if (uniqueSpeakers.length === 1) {
+      const spk = uniqueSpeakers[0];
+      const voice = castMap[spk]?.voice || 'Charon';
+      return synthesizeLine({
+        apiKey,
+        model,
+        text: cleanTurns.map((t) => t.text).join('\n\n'),
+        voice,
+        style: cleanTurns[0].style,
+        smartBilingualSplit,
+      });
+    }
+
+    const isCorePrebuilt = (voiceId) =>
+      Boolean(voiceId) && !String(voiceId).startsWith('voice_') && !String(voiceId).startsWith('voicekey_');
+
+    const speakerConfigs = uniqueSpeakers.map((spk, idx) => ({
+      speaker: spk,
+      voice: castMap[spk]?.voice || (idx === 0 ? 'Charon' : 'Aoede'),
+    }));
+
+    const hasBilingualTurn =
+      smartBilingualSplit &&
+      cleanTurns.some((t) => splitBilingualSegments(t.text).length > 1);
+
+    const canUseNativeMultiSpeaker =
+      uniqueSpeakers.length === 2 &&
+      speakerConfigs.every((sc) => isCorePrebuilt(sc.voice)) &&
+      !hasBilingualTurn;
+
+    if (canUseNativeMultiSpeaker) {
+      const ai = createClient(apiKey, 'v1beta');
+      const content = cleanTurns.map((turn) => {
+        const hasKhmer = /[\u1780-\u17FF]/.test(turn.text.replace(/<[^>]+>/g, ''));
+        const khmerHint = 'clear native Cambodian Khmer pronunciation, natural Khmer diction';
+        const finalStyle = hasKhmer
+          ? turn.style
+            ? `${khmerHint}; ${turn.style}`
+            : khmerHint
+          : turn.style;
+
+        const block = {
+          type: 'text',
+          text: turn.text,
+          annotations: [
+            {
+              type: 'speech_metadata',
+              speaker: turn.speaker,
+              ...(finalStyle ? { style: finalStyle } : {}),
+            },
+          ],
+        };
+        return block;
+      });
+
+      const interaction = await ai.interactions.create({
+        model,
+        store: false,
+        input: [
+          {
+            type: 'user_input',
+            content,
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: {
+            speakers: speakerConfigs,
+          },
+        },
+      });
+
+      const audio = interaction.output_audio;
+      if (!audio?.data) {
+        throw new Error('No audio returned by Gemini multi-speaker TTS.');
+      }
+      const blob = base64ToWavBlob(audio.data, audio.mime_type || 'audio/wav');
+      const durationSec = await getWavDurationSec(blob);
+      return { blob, durationSec, nativeMultiSpeaker: true };
+    }
+
+    // Seamless fallback when custom voice_... IDs (e.g. Kid/Elder) or >2 speakers are used
+    const wavParts = [];
+    for (let i = 0; i < cleanTurns.length; i++) {
+      const turn = cleanTurns[i];
+      const voice = castMap[turn.speaker]?.voice || 'Charon';
+      const part = await synthesizeLine({
+        apiKey,
+        model,
+        text: turn.text,
+        voice,
+        style: turn.style,
+        smartBilingualSplit,
+      });
+      wavParts.push({
+        blob: part.blob,
+        pauseAfterMs: i < cleanTurns.length - 1 ? 180 : 0,
+      });
+    }
+    const mergedBlob = await mergeWavSegments(wavParts);
+    const durationSec = await getWavDurationSec(mergedBlob);
+    return { blob: mergedBlob, durationSec, nativeMultiSpeaker: false };
+  } catch (err) {
+    const rawMsg = err?.message || String(err);
+    const wrapped = new Error(friendlyApiError(err));
+    wrapped.isRateLimit = isActualRateLimitError(rawMsg);
+    throw wrapped;
+  }
+}
+
+function inferAgeGroupFromText(text) {
+  const s = String(text || '').toLowerCase();
+  if (/\b(kid|child|boy|girl|5|6|7|8|9|10)\b/.test(s) && !/\b(16|17|18|19|50|60|70)\b/.test(s)) {
+    return 'kid';
+  }
+  if (/\b(teen|teenager|youth|high school|13|14|15|16|17|18|19)\b/.test(s)) {
+    return 'teen';
+  }
+  if (/\b(elder|elderly|grandfather|grandmother|grandpa|grandma|old|senior|60|65|68|70|75)\b/.test(s)) {
+    return 'elder';
+  }
+  return 'adult';
+}
+
+/**
+ * Designs a persistent custom voice persona (Kid, Teenager, Adult 40-50, Elder 60-75, Male or Female)
+ * via Gemini 3.8 Voice Design (POST /v1beta/voices) and returns both the saved voice metadata
+ * and an instant WAV preview blob.
+ */
+export async function designCustomVoice({
+  apiKey,
+  displayName,
+  gender = 'male',
+  ageGroup = 'adult',
+  prompt,
+}) {
+  try {
+    const ai = createClient(apiKey, 'v1beta');
+    const cleanPrompt = String(prompt || '').trim();
+    if (!cleanPrompt) {
+      throw new Error('Please describe the voice you want to create.');
+    }
+    const cleanName = String(displayName || `${ageGroup} ${gender} voice`).trim().slice(0, 60);
+
+    const created = await ai.voices.create({
+      store: true,
+      voice: {
+        model: HIGH_FIDELITY_TTS_MODEL,
+        type: 'prompted',
+        display_name: cleanName,
+        gender: gender === 'female' ? 'female' : 'male',
+        prompted: {
+          input: cleanPrompt,
+        },
+      },
+    });
+
+    const previewBlob = created?.sample_audio?.data
+      ? base64ToWavBlob(created.sample_audio.data, created.sample_audio.mime_type || 'audio/wav')
+      : null;
+
+    return {
+      voice: {
+        id: created.id,
+        displayName: created.display_name || cleanName,
+        gender: created.gender || gender,
+        ageGroup: ageGroup || inferAgeGroupFromText(`${cleanName} ${cleanPrompt}`),
+        trait: 'Designed',
+        bestFor: cleanPrompt,
+        isCustom: true,
+      },
+      previewBlob,
+    };
+  } catch (err) {
+    throw new Error(friendlyApiError(err));
+  }
+}
+
 export async function listCustomStudioVoices(apiKey) {
   try {
     const ai = createClient(apiKey, 'v1beta');
@@ -642,13 +856,18 @@ export async function listCustomStudioVoices(apiKey) {
       type: ['prompted', 'replicated'],
       page_size: 100,
     });
-    return (res.voices || []).map((v) => ({
-      id: v.id,
-      displayName: v.display_name || v.id,
-      trait: v.type === 'replicated' ? 'Replicated' : 'Designed',
-      bestFor: v.description || `${v.language_code || ''} ${v.gender || ''}`.trim() || 'Custom AI Studio voice',
-      isCustom: true,
-    }));
+    return (res.voices || []).map((v) => {
+      const desc = v.description || `${v.language_code || ''} ${v.gender || ''}`.trim() || 'Custom AI Studio voice';
+      return {
+        id: v.id,
+        displayName: v.display_name || v.id,
+        gender: (v.gender || '').toLowerCase() || 'neutral',
+        ageGroup: inferAgeGroupFromText(`${v.display_name || ''} ${desc}`),
+        trait: v.type === 'replicated' ? 'Replicated' : 'Designed',
+        bestFor: desc,
+        isCustom: true,
+      };
+    });
   } catch (err) {
     throw new Error(friendlyApiError(err));
   }

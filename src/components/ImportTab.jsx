@@ -16,6 +16,7 @@ import {
   CONTENT_MODES,
   LANGUAGE_MODES,
   TTS_MODELS,
+  AGE_CATEGORIES,
   SAMPLE_STORY_TEXT,
   SAMPLE_WORKFLOW_JSON,
 } from '../data/voices';
@@ -37,6 +38,11 @@ export default function ImportTab({
   onChangeLanguageMode,
   ttsModel,
   onChangeTtsModel,
+  narratorGender,
+  onChangeNarratorGender,
+  narratorAge,
+  onChangeNarratorAge,
+  onGoToCast,
   quotaSaver,
   onChangeQuotaSaver,
   directorError,
@@ -267,6 +273,65 @@ export default function ImportTab({
 
         <div className="divider" />
 
+        <span className="field-label">
+          {lang === 'km' ? 'ភេទ និងវ័យអ្នកនិទានរឿង (Narrator Voice)' : 'Narrator Voice Gender & Age'}
+        </span>
+        <div className="chip-row" style={{ marginBottom: 8 }}>
+          <button
+            type="button"
+            id="gender-male-btn"
+            className={`chip ${narratorGender !== 'female' ? 'active' : ''}`}
+            onClick={() => onChangeNarratorGender('male')}
+          >
+            ♂ {lang === 'km' ? 'សំឡេងប្រុស (Male)' : 'Male'}
+          </button>
+          <button
+            type="button"
+            id="gender-female-btn"
+            className={`chip ${narratorGender === 'female' ? 'active' : ''}`}
+            onClick={() => onChangeNarratorGender('female')}
+          >
+            ♀ {lang === 'km' ? 'សំឡេងស្រី (Female)' : 'Female'}
+          </button>
+        </div>
+        <div className="chip-row" style={{ marginBottom: 10 }}>
+          {AGE_CATEGORIES.map((age) => (
+            <button
+              key={age.id}
+              type="button"
+              id={`age-${age.id}-btn`}
+              className={`chip ${(narratorAge || 'adult') === age.id ? 'active' : ''}`}
+              onClick={() => onChangeNarratorAge(age.id)}
+            >
+              {lang === 'km' ? age.labelKm : age.label}
+            </button>
+          ))}
+        </div>
+        {(narratorAge === 'kid' || narratorAge === 'elder') && (
+          <div style={{ fontSize: 12.2, color: 'var(--ink-secondary)', marginBottom: 10, lineHeight: 1.5 }}>
+            {lang === 'km'
+              ? 'សម្រាប់សំឡេងក្មេង (5–10 ឆ្នាំ) ឬ មនុស្សចាស់ (60–75 ឆ្នាំ) ពិតៗ៖ ចូលផ្ទាំង '
+              : 'For authentic Kid (5–10) or Elder (60–75) voices, create one in 1 tap under '}
+            <button
+              type="button"
+              style={{
+                border: 'none',
+                background: 'none',
+                padding: 0,
+                color: 'var(--accent)',
+                fontWeight: 700,
+                cursor: 'pointer',
+                textDecoration: 'underline',
+              }}
+              onClick={onGoToCast}
+            >
+              {lang === 'km' ? 'សំឡេងតួ (Cast) → បង្កើតសំឡេងតាមវ័យ' : 'Cast → Age Voice Designer'}
+            </button>
+          </div>
+        )}
+
+        <div className="divider" />
+
         <label
           style={{
             display: 'flex',
@@ -292,8 +357,8 @@ export default function ImportTab({
             <br />
             <span style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
               {lang === 'km'
-                ? 'រួម Script វែង 5–10 នាទីទៅជា 3–4 ប្លុកធំ (សន្សំ Quota Free Tier បានដល់ 8× ហើយ Subtitle .srt នៅតែកាត់ជាប្រយោគខ្លីៗស្អាត)។'
-                : 'Packs long 5–10 min scripts into 3–4 smooth blocks (~2–3 min each), saving up to 8× Free Tier quota while keeping crisp sentence-level .srt captions.'}
+                ? 'រួម Script វែង ឬ Dialogue 2 តួអង្គឆ្លើយឆ្លងគ្នាទៅជា 3–4 ប្លុកធំ (សន្សំ Quota Free Tier បាន 8× ហើយ Subtitle .srt នៅតែកាត់ជាប្រយោគខ្លីៗ)។'
+                : 'Packs long stories or 2-speaker back-and-forth dialogues into 3–4 blocks (1 request per block), saving up to 8× Free Tier quota.'}
             </span>
           </span>
         </label>

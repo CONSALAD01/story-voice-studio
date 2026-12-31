@@ -17,12 +17,13 @@ import {
   Layers,
   X,
 } from 'lucide-react';
-import { INLINE_VOCAL_TAGS, STYLE_PRESETS, TTS_MODELS } from '../data/voices';
+import { INLINE_VOCAL_TAGS, STYLE_PRESETS, TTS_MODELS, formatVoiceShortBadge } from '../data/voices';
 import { t } from '../data/i18n';
 
 export default function StudioTab({
   lang,
   project,
+  customStudioVoices = [],
   ttsModel,
   audioFormat,
   studioError,
@@ -247,7 +248,13 @@ export default function StudioTab({
             const isPlaying = playingLineId === line.id;
             const isGenerating = generatingLineIds.has(line.id);
             const isExpanded = expandedLineId === line.id;
-            const voiceId = project.cast?.[line.speaker]?.voice || 'Kore';
+            const isMulti = Boolean(line.isMultiSpeaker && Array.isArray(line.speakers) && line.speakers.length >= 2);
+            const voiceId = project.cast?.[line.speaker]?.voice || 'Charon';
+            const multiVoiceSummary = isMulti
+              ? line.speakers
+                  .map((spk) => formatVoiceShortBadge(project.cast?.[spk]?.voice || 'Charon', customStudioVoices))
+                  .join(' · ')
+              : formatVoiceShortBadge(voiceId, customStudioVoices);
 
             return (
               <article
@@ -257,27 +264,46 @@ export default function StudioTab({
                 <div className="line-top">
                   <div className="line-speaker-row">
                     <span className="line-index">#{String(lIdx + 1).padStart(2, '0')}</span>
-                    <select
-                      className="speaker-select"
-                      value={line.speaker}
-                      onChange={(e) => onUpdateLine(scene.id, line.id, { speaker: e.target.value })}
-                      aria-label="Speaker"
-                    >
-                      {castNames.map((name) => (
-                        <option key={name} value={name}>
-                          {name}
-                        </option>
-                      ))}
-                      {!castNames.includes(line.speaker) && (
-                        <option value={line.speaker}>{line.speaker}</option>
-                      )}
-                    </select>
-                    <span className="voice-mini-tag">
-                      {voiceId.startsWith('voice_') ? 'Custom Voice' : voiceId}
-                    </span>
+                    {isMulti ? (
+                      <span
+                        className="speaker-select"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          fontWeight: 700,
+                          fontSize: 12.5,
+                          padding: '4px 9px',
+                        }}
+                      >
+                        {line.speaker}
+                      </span>
+                    ) : (
+                      <select
+                        className="speaker-select"
+                        value={line.speaker}
+                        onChange={(e) => onUpdateLine(scene.id, line.id, { speaker: e.target.value })}
+                        aria-label="Speaker"
+                      >
+                        {castNames.map((name) => (
+                          <option key={name} value={name}>
+                            {name}
+                          </option>
+                        ))}
+                        {!castNames.includes(line.speaker) && (
+                          <option value={line.speaker}>{line.speaker}</option>
+                        )}
+                      </select>
+                    )}
+                    <span className="voice-mini-tag">{multiVoiceSummary}</span>
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    {isMulti && (
+                      <span className="take-badge" style={{ background: 'var(--sage-soft)', color: 'var(--sage)' }}>
+                        {lang === 'km' ? '2 តួអង្គ / 1 Req' : '2 Speakers'}
+                      </span>
+                    )}
                     {line.durationSec > 0 && (
                       <span className="duration-badge">{line.durationSec.toFixed(1)}s</span>
                     )}
@@ -287,7 +313,7 @@ export default function StudioTab({
 
                 <textarea
                   className="textarea textarea-line"
-                  rows={2}
+                  rows={isMulti || line.text.length > 350 ? 4 : 2}
                   value={line.text}
                   onChange={(e) => onUpdateLine(scene.id, line.id, { text: e.target.value })}
                   placeholder={lang === 'km' ? 'សរសេរពាក្យត្រូវនិយាយ...' : 'Spoken line...'}

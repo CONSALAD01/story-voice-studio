@@ -67,38 +67,196 @@ export const LANGUAGE_MODES = [
   { id: 'km-en', label: 'Khmer + English', labelKm: 'ខ្មែរ + អង់គ្លេស (Bilingual)' },
 ];
 
-export const PREBUILT_VOICES = [
-  { id: 'Zephyr', trait: 'Bright', bestFor: 'Youthful lead, upbeat host' },
-  { id: 'Puck', trait: 'Upbeat', bestFor: 'Energetic anime hero, playful friend' },
-  { id: 'Charon', trait: 'Informative', bestFor: 'Documentary narrator, explainer' },
-  { id: 'Kore', trait: 'Firm', bestFor: 'Confident heroine, clear teacher' },
-  { id: 'Fenrir', trait: 'Excitable', bestFor: 'Shonen rival, high-energy moments' },
-  { id: 'Leda', trait: 'Youthful', bestFor: 'Young student, cheerful character' },
-  { id: 'Orus', trait: 'Firm', bestFor: 'Serious commander, dramatic lead' },
-  { id: 'Aoede', trait: 'Breezy', bestFor: 'Warm storyteller, friendly guide' },
-  { id: 'Callirrhoe', trait: 'Easy-going', bestFor: 'Relaxed dialogue, slice-of-life' },
-  { id: 'Autonoe', trait: 'Bright', bestFor: 'Lively presenter, language coach' },
-  { id: 'Enceladus', trait: 'Breathy', bestFor: 'Emotional whispers, heartfelt drama' },
-  { id: 'Iapetus', trait: 'Clear', bestFor: 'Crisp lesson narration, news' },
-  { id: 'Umbriel', trait: 'Easy-going', bestFor: 'Calm mentor, supportive friend' },
-  { id: 'Algieba', trait: 'Smooth', bestFor: 'Silky narrator, romance drama' },
-  { id: 'Despina', trait: 'Smooth', bestFor: 'Gentle narrator, soothing tone' },
-  { id: 'Erinome', trait: 'Clear', bestFor: 'Articulate educator, clear diction' },
-  { id: 'Algenib', trait: 'Gravelly', bestFor: 'Villain, rugged elder, gritty drama' },
-  { id: 'Rasalgethi', trait: 'Informative', bestFor: 'Science explainer, documentary' },
-  { id: 'Laomedeia', trait: 'Upbeat', bestFor: 'Enthusiastic co-host, anime sidekick' },
-  { id: 'Achernar', trait: 'Soft', bestFor: 'Shy character, emotional monologue' },
-  { id: 'Alnilam', trait: 'Firm', bestFor: 'Strong protagonist, serious host' },
-  { id: 'Schedar', trait: 'Even', bestFor: 'Balanced neutral narrator' },
-  { id: 'Gacrux', trait: 'Mature', bestFor: 'Wise elder, senior mentor' },
-  { id: 'Pulcherrima', trait: 'Forward', bestFor: 'Bold rival, assertive speaker' },
-  { id: 'Achird', trait: 'Friendly', bestFor: 'Approachable teacher, casual vlog' },
-  { id: 'Zubenelgenubi', trait: 'Casual', bestFor: 'Everyday natural conversation' },
-  { id: 'Vindemiatrix', trait: 'Gentle', bestFor: 'Kind mother, caring healer' },
-  { id: 'Sadachbia', trait: 'Lively', bestFor: 'Expressive comedy, animated host' },
-  { id: 'Sadaltager', trait: 'Knowledgeable', bestFor: 'Professor, deep-dive essay' },
-  { id: 'Sulafat', trait: 'Warm', bestFor: 'Storyteller, comforting voice' },
+export const AGE_CATEGORIES = [
+  {
+    id: 'kid',
+    label: 'Kid (5–10)',
+    labelKm: 'ក្មេង (5–10 ឆ្នាំ)',
+    short: 'Kid',
+    shortKm: 'ក្មេង',
+    usesVoiceDesign: true,
+  },
+  {
+    id: 'teen',
+    label: 'Teenager (13–19)',
+    labelKm: 'យុវវ័យ (13–19 ឆ្នាំ)',
+    short: 'Teen',
+    shortKm: 'យុវវ័យ',
+    usesVoiceDesign: false,
+  },
+  {
+    id: 'adult',
+    label: 'Adult (20–50)',
+    labelKm: 'ពេញវ័យ (20–50 ឆ្នាំ)',
+    short: 'Adult',
+    shortKm: 'ពេញវ័យ',
+    usesVoiceDesign: false,
+  },
+  {
+    id: 'elder',
+    label: 'Elder (60–75)',
+    labelKm: 'មនុស្សចាស់ (60–75 ឆ្នាំ)',
+    short: 'Elder',
+    shortKm: 'មនុស្សចាស់',
+    usesVoiceDesign: true,
+  },
 ];
+
+export const VOICE_DESIGN_PRESETS = [
+  {
+    id: 'kid_male',
+    ageGroup: 'kid',
+    gender: 'male',
+    displayName: 'Kid Boy (7 yrs)',
+    labelKm: '♂ ក្មេងប្រុស (7 ឆ្នាំ)',
+    prompt:
+      'A cheerful, innocent 7-year-old boy with a bright, clear, natural child voice and curious energy.',
+  },
+  {
+    id: 'kid_female',
+    ageGroup: 'kid',
+    gender: 'female',
+    displayName: 'Kid Girl (7 yrs)',
+    labelKm: '♀ ក្មេងស្រី (7 ឆ្នាំ)',
+    prompt:
+      'A sweet, lively 7-year-old girl with a clear, expressive, innocent young child voice.',
+  },
+  {
+    id: 'teen_male',
+    ageGroup: 'teen',
+    gender: 'male',
+    displayName: 'Teen Boy (16 yrs)',
+    labelKm: '♂ យុវជន (16 ឆ្នាំ)',
+    prompt:
+      'An energetic 16-year-old teenage boy with a natural youthful voice, clear diction, and expressive emotion.',
+  },
+  {
+    id: 'teen_female',
+    ageGroup: 'teen',
+    gender: 'female',
+    displayName: 'Teen Girl (16 yrs)',
+    labelKm: '♀ យុវតី (16 ឆ្នាំ)',
+    prompt:
+      'A bright, relatable 16-year-old teenage girl with a natural youthful voice and expressive storytelling tone.',
+  },
+  {
+    id: 'adult_male',
+    ageGroup: 'adult',
+    gender: 'male',
+    displayName: 'Mature Man (45 yrs)',
+    labelKm: '♂ បុរសវ័យកណ្តាល (45 ឆ្នាំ)',
+    prompt:
+      'A calm, steady 45-year-old man with a deep, warm, trustworthy baritone voice suited for storytelling and narration.',
+  },
+  {
+    id: 'adult_female',
+    ageGroup: 'adult',
+    gender: 'female',
+    displayName: 'Mature Woman (45 yrs)',
+    labelKm: '♀ ស្ត្រីវ័យកណ្តាល (45 ឆ្នាំ)',
+    prompt:
+      'A warm, poised 45-year-old woman with a gentle, resonant, mature voice suited for drama and heartfelt narration.',
+  },
+  {
+    id: 'elder_male',
+    ageGroup: 'elder',
+    gender: 'male',
+    displayName: 'Elder Grandfather (68 yrs)',
+    labelKm: '♂ លោកតា (68 ឆ្នាំ)',
+    prompt:
+      'A wise 68-year-old grandfather with a warm, unhurried, slightly weathered elderly male voice full of life experience.',
+  },
+  {
+    id: 'elder_female',
+    ageGroup: 'elder',
+    gender: 'female',
+    displayName: 'Elder Grandmother (68 yrs)',
+    labelKm: '♀ លោកយាយ (68 ឆ្នាំ)',
+    prompt:
+      'A kind, gentle 68-year-old grandmother with a soft, warm, slightly weathered elderly female voice.',
+  },
+];
+
+export const PREBUILT_VOICES = [
+  // Male voices (16 verified)
+  { id: 'Charon', gender: 'male', ageGroup: 'adult', ageTag: 'Adult 30–45', trait: 'Informative', bestFor: 'Storyteller, documentary narrator' },
+  { id: 'Orus', gender: 'male', ageGroup: 'adult', ageTag: 'Adult 30–45', trait: 'Firm', bestFor: 'Serious lead, dramatic narration' },
+  { id: 'Algenib', gender: 'male', ageGroup: 'adult', ageTag: 'Mature 40–50', trait: 'Gravelly', bestFor: 'Horror, rugged mentor, gritty drama' },
+  { id: 'Enceladus', gender: 'male', ageGroup: 'adult', ageTag: 'Adult 25–40', trait: 'Breathy', bestFor: 'Emotional whispers, suspense drama' },
+  { id: 'Puck', gender: 'male', ageGroup: 'teen', ageTag: 'Teen / Young', trait: 'Upbeat', bestFor: 'Energetic anime hero, playful friend' },
+  { id: 'Fenrir', gender: 'male', ageGroup: 'teen', ageTag: 'Teen / Young', trait: 'Excitable', bestFor: 'Shonen rival, high-energy moments' },
+  { id: 'Iapetus', gender: 'male', ageGroup: 'adult', ageTag: 'Adult 25–40', trait: 'Clear', bestFor: 'Crisp lesson narration, explainer' },
+  { id: 'Umbriel', gender: 'male', ageGroup: 'adult', ageTag: 'Adult 30–45', trait: 'Easy-going', bestFor: 'Calm mentor, supportive friend' },
+  { id: 'Algieba', gender: 'male', ageGroup: 'adult', ageTag: 'Adult 25–40', trait: 'Smooth', bestFor: 'Silky narrator, romance drama' },
+  { id: 'Rasalgethi', gender: 'male', ageGroup: 'adult', ageTag: 'Mature 40–50', trait: 'Informative', bestFor: 'Science explainer, documentary' },
+  { id: 'Alnilam', gender: 'male', ageGroup: 'adult', ageTag: 'Adult 30–45', trait: 'Firm', bestFor: 'Strong protagonist, serious host' },
+  { id: 'Schedar', gender: 'male', ageGroup: 'adult', ageTag: 'Adult 30–45', trait: 'Even', bestFor: 'Balanced neutral narrator' },
+  { id: 'Achird', gender: 'male', ageGroup: 'teen', ageTag: 'Teen / Young', trait: 'Friendly', bestFor: 'Approachable tutor, casual vlog' },
+  { id: 'Zubenelgenubi', gender: 'male', ageGroup: 'adult', ageTag: 'Adult 25–35', trait: 'Casual', bestFor: 'Everyday natural conversation' },
+  { id: 'Sadachbia', gender: 'male', ageGroup: 'teen', ageTag: 'Teen / Young', trait: 'Lively', bestFor: 'Expressive comedy, animated host' },
+  { id: 'Sadaltager', gender: 'male', ageGroup: 'adult', ageTag: 'Mature 40–50', trait: 'Knowledgeable', bestFor: 'Professor, deep-dive essay' },
+
+  // Female voices (14 verified)
+  { id: 'Aoede', gender: 'female', ageGroup: 'adult', ageTag: 'Adult 25–35', trait: 'Breezy', bestFor: 'Warm storyteller, friendly guide' },
+  { id: 'Kore', gender: 'female', ageGroup: 'adult', ageTag: 'Adult 25–40', trait: 'Firm', bestFor: 'Confident heroine, clear teacher' },
+  { id: 'Leda', gender: 'female', ageGroup: 'teen', ageTag: 'Teen / Young', trait: 'Youthful', bestFor: 'Young student, cheerful teen character' },
+  { id: 'Zephyr', gender: 'female', ageGroup: 'teen', ageTag: 'Teen / Young', trait: 'Bright', bestFor: 'Youthful lead, upbeat host' },
+  { id: 'Callirrhoe', gender: 'female', ageGroup: 'adult', ageTag: 'Adult 25–35', trait: 'Easy-going', bestFor: 'Relaxed dialogue, slice-of-life' },
+  { id: 'Autonoe', gender: 'female', ageGroup: 'adult', ageTag: 'Mature 40–50', trait: 'Bright', bestFor: 'Resonant presenter, mature narrator' },
+  { id: 'Despina', gender: 'female', ageGroup: 'adult', ageTag: 'Adult 25–40', trait: 'Smooth', bestFor: 'Gentle narrator, soothing tone' },
+  { id: 'Erinome', gender: 'female', ageGroup: 'adult', ageTag: 'Adult 25–40', trait: 'Clear', bestFor: 'Articulate educator, language teacher' },
+  { id: 'Laomedeia', gender: 'female', ageGroup: 'teen', ageTag: 'Teen / Young', trait: 'Upbeat', bestFor: 'Enthusiastic co-host, anime sidekick' },
+  { id: 'Achernar', gender: 'female', ageGroup: 'teen', ageTag: 'Teen / Young', trait: 'Soft', bestFor: 'Shy character, emotional monologue' },
+  { id: 'Gacrux', gender: 'female', ageGroup: 'adult', ageTag: 'Mature 40–50', trait: 'Mature', bestFor: 'Wise mother, senior mentor' },
+  { id: 'Pulcherrima', gender: 'female', ageGroup: 'adult', ageTag: 'Adult 25–35', trait: 'Forward', bestFor: 'Bold rival, assertive speaker' },
+  { id: 'Vindemiatrix', gender: 'female', ageGroup: 'adult', ageTag: 'Mature 40–50', trait: 'Gentle', bestFor: 'Kind mother, caring healer' },
+  { id: 'Sulafat', gender: 'female', ageGroup: 'adult', ageTag: 'Adult 25–40', trait: 'Warm', bestFor: 'Storyteller, comforting voice' },
+];
+
+export function getVoiceMeta(voiceId, customVoices = []) {
+  const prebuilt = PREBUILT_VOICES.find((v) => v.id.toLowerCase() === String(voiceId || '').toLowerCase());
+  if (prebuilt) return prebuilt;
+  const custom = (customVoices || []).find((v) => v.id === voiceId);
+  if (custom) {
+    return {
+      id: custom.id,
+      displayName: custom.displayName,
+      gender: custom.gender || 'neutral',
+      ageGroup: custom.ageGroup || 'custom',
+      ageTag: custom.ageTag || custom.trait || 'Custom',
+      trait: custom.trait || 'Designed',
+      isCustom: true,
+    };
+  }
+  return null;
+}
+
+export function formatVoiceShortBadge(voiceId, customVoices = []) {
+  const meta = getVoiceMeta(voiceId, customVoices);
+  if (!meta) return String(voiceId || '').startsWith('voice_') ? 'Custom Voice' : voiceId || 'Voice';
+  const icon = meta.gender === 'male' ? '♂' : meta.gender === 'female' ? '♀' : '★';
+  const name = meta.isCustom ? meta.displayName || 'Custom' : meta.id;
+  return `${icon} ${name}`;
+}
+
+export function pickVoiceByPreference({ gender = 'male', ageGroup = 'adult', index = 0 } = {}) {
+  const poolByGender = PREBUILT_VOICES.filter((v) => v.gender === gender);
+  const pool = poolByGender.length ? poolByGender : PREBUILT_VOICES;
+
+  let preferred = pool;
+  if (ageGroup === 'teen' || ageGroup === 'kid') {
+    const youngPool = pool.filter((v) => v.ageGroup === 'teen');
+    if (youngPool.length) preferred = youngPool;
+  } else if (ageGroup === 'elder') {
+    const maturePool = pool.filter((v) => v.ageTag.includes('40–50'));
+    if (maturePool.length) preferred = maturePool;
+  } else {
+    const adultPool = pool.filter((v) => v.ageGroup === 'adult');
+    if (adultPool.length) preferred = adultPool;
+  }
+
+  return preferred[index % preferred.length].id;
+}
 
 export const INLINE_VOCAL_TAGS = [
   { tag: '<short pause>', label: 'Short Pause' },
