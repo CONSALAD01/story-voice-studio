@@ -3,66 +3,115 @@ import { CONTENT_MODES, PREBUILT_VOICES } from '../data/voices';
 import { base64ToWavBlob, getWavDurationSec, mergeWavSegments } from './wavUtils';
 import { makeId } from './scriptParser';
 
-const DIRECTOR_MODEL = 'gemini-helium';
+// Ordered fallback chain for AI Script Director (starts with Gemini Helium, falls back cleanly if a model lacks Free Tier quota or availability)
+const DIRECTOR_MODELS = [
+  'gemini-helium',
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
+];
 const HIGH_FIDELITY_TTS_MODEL = 'gemini-3.8-flash-tts';
 
-function createClient(apiKey) {
+function createClient(apiKey, apiVersion = 'v1beta') {
   const key = String(apiKey || '').trim();
   if (!key) {
     throw new Error('Please add your Google AI Studio API Key in Settings first.');
   }
-  return new GoogleGenAI({
-    apiKey: key,
-    httpOptions: { apiVersion: 'v1beta' },
-  });
+  return apiVersion
+    ? new GoogleGenAI({ apiKey: key, httpOptions: { apiVersion } })
+    : new GoogleGenAI({ apiKey: key });
 }
 
 function friendlyApiError(err) {
   const msg = err?.message || String(err);
-  if (msg.includes('API_KEY_INVALID') || msg.includes('401') || msg.includes('403')) {
-    return 'Invalid or restricted API key. Please check your key in Google AI Studio.';
+  if (msg.includes('API_KEY_INVALID') || msg.includes('401')) {
+    return 'Invalid API key. Please check your key in Google AI Studio.';
   }
-  if (msg.includes('429') || msg.toLowerCase().includes('quota') || msg.toLowerCase().includes('rate')) {
+  if (msg.includes('403') || msg.toLowerCase().includes('permission')) {
+    return 'API key does not have permission for this model or is restricted.';
+  }
+  if (msg.includes('429') || msg.toLowerCase().includes('quota') || msg.toLowerCase().includes('rate') || msg.includes('RESOURCE_EXHAUSTED')) {
     return 'Rate limit or quota reached. Wait a few seconds and try again, or switch to Flash-Lite TTS.';
   }
   return msg;
 }
 
-export async function testApiKey(apiKey) {
-  try {
-    const ai = createClient(apiKey);
-    const interaction = await ai.interactions.create({
-      model: DIRECTOR_MODEL,
-      input: 'Reply with only the word OK.',
-      store: false,
-    });
-    return { ok: true, reply: interaction.output_text?.trim() || 'OK' };
-  } catch (err) {
-    return { ok: false, error: friendlyApiError(err) };
+function extractTextFromInteraction(interaction) {
+  if (interaction?.output_text && typeof interaction.output_text === 'string') {
+    return interaction.output_text;
   }
+  // Fallback: manually scan steps[].content[] for text parts
+  const parts = [];
+  for (const step of interaction?.steps || []) {
+    if (step?.type === 'model_output' || Array.isArray(step?.content)) {
+      for (const item of step.content || []) {
+        if (item?.type === 'text' && typeof item.text === 'string') {
+          parts.push(item.text);
+        }
+      }
+    }
+  }
+  return parts.join('\n').trim();
+}
+
+function parseJsonFlexibly(rawText) {
+  let cleaned = String(rawText || '').trim();
+  if (!cleaned) {
+    throw new Error('AI Director returned an empty response.');
+  }
+  // Strip markdown code fences if present
+  cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    // Attempt extracting outermost JSON object
+    const firstBrace = cleaned.indexOf('{');
+    const lastBrace = cleaned.lastIndexOf('}');
+    if (firstBrace !== -1 && lastBrace > firstBrace) {
+      return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+    }
+    throw new Error('AI Director returned invalid JSON. Please try again.');
+  }
+}
+
+export async function testApiKey(apiKey) {
+  let lastError = 'Connection failed.';
+  for (const model of DIRECTOR_MODELS) {
+    try {
+      const ai = createClient(apiKey, null);
+      const interaction = await ai.interactions.create({
+        model,
+        input: 'Reply with only the word OK.',
+        store: false,
+      });
+      return { ok: true, model, reply: extractTextFromInteraction(interaction) || 'OK' };
+    } catch (err) {
+      lastError = friendlyApiError(err);
+      const raw = String(err?.message || err);
+      if (raw.includes('API_KEY_INVALID') || raw.includes('401')) {
+        break;
+      }
+    }
+  }
+  return { ok: false, error: lastError };
 }
 
 /**
  * Splits a bilingual line that mixes English/Latin and Khmer script into pure-language segments
  * while keeping inline vocal tags (<laugh>, <chuckle>, <short pause>, etc.) attached accurately.
- * This fixes the common TTS issue where switching from English back to Khmer in the same turn
- * causes Khmer to be spoken with an unclear English accent.
  */
 export function splitBilingualSegments(rawText) {
   const text = String(rawText || '').trim();
   if (!text) return [];
 
-  // Strip angle-bracket vocal tags just for language detection
   const withoutTags = text.replace(/<[^>]+>/g, ' ');
   const hasKhmer = /[\u1780-\u17FF]/.test(withoutTags);
   const hasEnglish = /[A-Za-z]{2,}/.test(withoutTags);
 
-  // Single-language line: return as one clean segment
   if (!hasKhmer || !hasEnglish) {
     return [{ lang: hasKhmer ? 'km' : 'en', text }];
   }
 
-  // Tokenize into inline tags, Khmer runs, English runs, and neutral punctuation/whitespace
   const tokenRegex = /(<[^>]+>|[\u1780-\u17FF]+|[A-Za-z]+(?:['’][A-Za-z]+)?|[^<\u1780-\u17FFA-Za-z]+)/g;
   const tokens = text.match(tokenRegex) || [text];
 
@@ -81,7 +130,6 @@ export function splitBilingualSegments(rawText) {
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i];
     if (tok.startsWith('<') && tok.endsWith('>')) {
-      // Look ahead to see if the next spoken script is a DIFFERENT language than the current segment
       let nextLang = null;
       for (let j = i + 1; j < tokens.length; j++) {
         if (/[\u1780-\u17FF]/.test(tokens[j])) {
@@ -110,7 +158,6 @@ export function splitBilingualSegments(rawText) {
       pendingPrefix = '';
       pushToLang('en', piece);
     } else {
-      // Punctuation / spaces / numbers
       if (segments.length > 0 && !pendingPrefix) {
         segments[segments.length - 1].text += tok;
       } else {
@@ -178,7 +225,7 @@ const DIRECTOR_JSON_SCHEMA = {
                 style: {
                   type: 'string',
                   description:
-                    'Concise English acting/tone instruction for Gemini TTS speech_metadata.style (e.g. "warm and encouraging, speaking slowly and clearly").',
+                    'Concise English acting/tone instruction for Gemini TTS speech_metadata.style.',
                 },
                 pauseAfterMs: {
                   type: 'integer',
@@ -196,32 +243,39 @@ const DIRECTOR_JSON_SCHEMA = {
   required: ['projectTitle', 'detectedLanguage', 'cast', 'scenes'],
 };
 
+/**
+ * Uses Gemini (starting with gemini-helium, falling back automatically to gemini-4-hydrogen
+ * or gemini-3.5-flash-lite if needed) to split any raw story, screenplay, lesson, or workflow JSON
+ * into clean scene-by-scene TTS lines with character casting, style directions, and vocal tags.
+ */
 export async function directScriptWithAI({
   apiKey,
   rawInput,
   contentMode = 'anime',
   languageMode = 'auto',
+  quotaSaver = false,
   voiceVault = {},
 }) {
-  try {
-    const ai = createClient(apiKey);
-    const modeObj = CONTENT_MODES.find((m) => m.id === contentMode) || CONTENT_MODES[0];
+  const modeObj = CONTENT_MODES.find((m) => m.id === contentMode) || CONTENT_MODES[0];
+  const allowedVoicesList = PREBUILT_VOICES.map((v) => `${v.id} (${v.trait}: ${v.bestFor})`).join('\n');
+  const vaultSummary = Object.entries(voiceVault)
+    .map(([k, v]) => `- ${v.name || k}: use voice "${v.voice}"`)
+    .join('\n');
 
-    const allowedVoicesList = PREBUILT_VOICES.map((v) => `${v.id} (${v.trait}: ${v.bestFor})`).join('\n');
-    const vaultSummary = Object.entries(voiceVault)
-      .map(([k, v]) => `- ${v.name || k}: use voice "${v.voice}"`)
-      .join('\n');
+  const languageRule =
+    languageMode === 'km'
+      ? 'Keep all spoken lines in natural Khmer script (ភាសាខ្មែរ). Do not translate Khmer to English.'
+      : languageMode === 'en'
+        ? 'Keep all spoken lines in natural English.'
+        : languageMode === 'km-en'
+          ? 'Preserve bilingual Khmer + English cleanly. IMPORTANT: whenever a speaker switches between a full English sentence and a Khmer sentence, split them into consecutive separate lines by the same speaker so each language gets 100% native pronunciation.'
+          : 'Automatically preserve the EXACT language(s) of the input script (including Khmer, English, or bilingual). When a script switches between full English and Khmer sentences, prefer splitting them into consecutive separate lines so Khmer pronunciation stays crystal clear.';
 
-    const languageRule =
-      languageMode === 'km'
-        ? 'Keep all spoken lines in natural Khmer script (ភាសាខ្មែរ). Do not translate Khmer to English.'
-        : languageMode === 'en'
-          ? 'Keep all spoken lines in natural English.'
-          : languageMode === 'km-en'
-            ? 'Preserve bilingual Khmer + English cleanly. IMPORTANT: whenever a speaker switches between a full English sentence and a Khmer sentence, split them into consecutive separate lines by the same speaker so each language gets 100% native pronunciation.'
-            : 'Automatically preserve the EXACT language(s) of the input script (including Khmer, English, or bilingual). When a script switches between full English and Khmer sentences, prefer splitting them into consecutive separate lines so Khmer pronunciation stays crystal clear.';
+  const pacingRule = quotaSaver
+    ? 'QUOTA SAVER (LONG SCRIPT MODE): Combine consecutive narration or monologue sentences spoken by the SAME speaker in the SAME emotion into longer 20–35 second spoken blocks (3–5 sentences per line) to minimize total TTS API calls while keeping dialogue exchanges separate.'
+    : 'Break the input into clear scenes and bite-sized spoken lines (ideally 1–3 sentences per line so the creator can easily listen, edit, and re-roll individual lines).';
 
-    const systemPrompt = `You are an expert Voice Director preparing a production-ready TTS script for Google Gemini 3.8 TTS.
+  const systemPrompt = `You are an expert Voice Director preparing a production-ready TTS script for Google Gemini 3.8 TTS.
 
 CONTENT MODE: ${modeObj.label}
 DIRECTION STYLE: ${modeObj.directorPrompt}
@@ -230,59 +284,108 @@ LANGUAGE RULE:
 ${languageRule}
 
 CRITICAL RULES FOR GEMINI 3.8 TTS:
-1. Break the input into clear scenes and bite-sized spoken lines (ideally 1–3 sentences per line so the creator can easily listen, edit, and re-roll individual lines).
+1. ${pacingRule}
 2. If the input is a JSON from an AI video/storytelling workflow, extract all spoken narration & dialogue accurately and ignore visual-only camera prompts unless needed to infer emotion/style.
 3. Put sustained tone, emotion, speed, and acting directions ONLY in "style" (always written in concise English).
 4. Put ONLY the exact words to be spoken in "text" (NEVER put speaker names or stage directions like "(angrily)" in "text").
 5. Sparingly add official English inline vocal tags inside "text" ONLY where emotionally authentic: <short pause>, <long pause>, <sigh>, <laugh>, <chuckle>, <gasp>, <breath>, <whispers>, <cry>, <giggle>. Even for Khmer scripts, keep inline tags in English angle brackets.
 6. Choose the best matching "suggestedVoice" for each character from this exact list:
 ${allowedVoicesList}
-${vaultSummary ? `\nRECURRING CHARACTER VOICE VAULT (prefer these voices if the same character appears):\n${vaultSummary}` : ''}`;
+${vaultSummary ? `\nRECURRING CHARACTER VOICE VAULT (prefer these voices if the same character appears):\n${vaultSummary}` : ''}
 
-    const interaction = await ai.interactions.create({
-      model: DIRECTOR_MODEL,
-      system_instruction: systemPrompt,
-      input: `Direct and split the following script into scenes and TTS lines:\n\n${rawInput}`,
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: DIRECTOR_JSON_SCHEMA,
-      },
-    });
+Return ONLY valid JSON matching the schema: { projectTitle, detectedLanguage, cast: [{ name, role, suggestedVoice }], scenes: [{ sceneNumber, sceneTitle, mood, lines: [{ speaker, text, style, pauseAfterMs }] }] }.`;
 
-    const rawJson = interaction.output_text;
-    if (!rawJson) {
-      throw new Error('AI Director returned an empty response. Please try again.');
+  const userPrompt = `Direct and split the following script into scenes and TTS lines:\n\n${rawInput}`;
+
+  let parsed = null;
+  let usedModel = '';
+  let lastErr = null;
+
+  // Try stable v1 client first (recommended for Interactions API text models) across the fallback chain
+  const aiV1 = createClient(apiKey, null);
+
+  for (const model of DIRECTOR_MODELS) {
+    try {
+      let interaction;
+      try {
+        interaction = await aiV1.interactions.create({
+          model,
+          system_instruction: systemPrompt,
+          input: userPrompt,
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: DIRECTOR_JSON_SCHEMA,
+          },
+        });
+      } catch (schemaErr) {
+        const errStr = String(schemaErr?.message || schemaErr);
+        // If strict schema syntax is rejected (400), retry once with JSON MIME type only
+        if (errStr.includes('400') || errStr.toLowerCase().includes('schema') || errStr.includes('INVALID_ARGUMENT')) {
+          interaction = await aiV1.interactions.create({
+            model,
+            system_instruction: systemPrompt,
+            input: userPrompt,
+            store: false,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+            },
+          });
+        } else {
+          throw schemaErr;
+        }
+      }
+
+      const rawText = extractTextFromInteraction(interaction);
+      parsed = parseJsonFlexibly(rawText);
+      if (parsed && Array.isArray(parsed.scenes) && parsed.scenes.length > 0) {
+        usedModel = model;
+        break;
+      }
+      throw new Error(`Model ${model} returned no scenes.`);
+    } catch (err) {
+      lastErr = err;
+      const msg = String(err?.message || err);
+      // Invalid API key won't succeed on any model — stop immediately
+      if (msg.includes('API_KEY_INVALID') || msg.includes('401')) {
+        break;
+      }
     }
+  }
 
-    const parsed = JSON.parse(rawJson);
+  if (!parsed || !Array.isArray(parsed.scenes) || parsed.scenes.length === 0) {
+    throw new Error(friendlyApiError(lastErr || new Error('AI Director could not split this script.')));
+  }
 
-    const castMap = {};
-    const validIds = new Set(PREBUILT_VOICES.map((v) => v.id));
+  const castMap = {};
+  const validIds = new Set(PREBUILT_VOICES.map((v) => v.id));
 
-    (parsed.cast || []).forEach((c) => {
-      const name = String(c.name || 'Narrator').trim() || 'Narrator';
-      const vaultMatch = voiceVault[name.toLowerCase()];
-      const chosenVoice = vaultMatch?.voice
-        ? vaultMatch.voice
-        : validIds.has(c.suggestedVoice)
-          ? c.suggestedVoice
-          : 'Aoede';
+  (parsed.cast || []).forEach((c) => {
+    const name = String(c.name || 'Narrator').trim() || 'Narrator';
+    const vaultMatch = voiceVault[name.toLowerCase()];
+    const chosenVoice = vaultMatch?.voice
+      ? vaultMatch.voice
+      : validIds.has(c.suggestedVoice)
+        ? c.suggestedVoice
+        : 'Aoede';
 
-      castMap[name] = {
-        name,
-        role: c.role || '',
-        voice: chosenVoice,
-      };
-    });
+    castMap[name] = {
+      name,
+      role: c.role || '',
+      voice: chosenVoice,
+    };
+  });
 
-    const scenes = (parsed.scenes || []).map((sc, idx) => ({
-      id: makeId('sc'),
-      sceneNumber: Number(sc.sceneNumber) || idx + 1,
-      title: String(sc.sceneTitle || `Scene ${idx + 1}`).trim(),
-      mood: String(sc.mood || '').trim(),
-      lines: (sc.lines || []).map((ln) => {
+  const scenes = (parsed.scenes || []).map((sc, idx) => ({
+    id: makeId('sc'),
+    sceneNumber: Number(sc.sceneNumber) || idx + 1,
+    title: String(sc.sceneTitle || `Scene ${idx + 1}`).trim(),
+    mood: String(sc.mood || '').trim(),
+    lines: (sc.lines || [])
+      .filter((ln) => ln && String(ln.text || '').trim())
+      .map((ln) => {
         const spk = String(ln.speaker || 'Narrator').trim() || 'Narrator';
         if (!castMap[spk]) {
           castMap[spk] = { name: spk, role: '', voice: 'Aoede' };
@@ -298,17 +401,20 @@ ${vaultSummary ? `\nRECURRING CHARACTER VOICE VAULT (prefer these voices if the 
           hasAudio: false,
         };
       }),
-    }));
+  }));
 
-    return {
-      projectTitle: parsed.projectTitle || 'Directed Story',
-      detectedLanguage: parsed.detectedLanguage || '',
-      cast: castMap,
-      scenes: scenes.filter((s) => s.lines.length > 0),
-    };
-  } catch (err) {
-    throw new Error(friendlyApiError(err));
+  const validScenes = scenes.filter((s) => s.lines.length > 0);
+  if (validScenes.length === 0) {
+    throw new Error('AI Director returned empty scenes. Please check your script text and try again.');
   }
+
+  return {
+    projectTitle: parsed.projectTitle || 'Directed Story',
+    detectedLanguage: parsed.detectedLanguage || '',
+    usedModel,
+    cast: castMap,
+    scenes: validScenes,
+  };
 }
 
 async function synthesizeSingleTurn(ai, { model, text, voice, style }) {
@@ -349,12 +455,6 @@ async function synthesizeSingleTurn(ai, { model, text, voice, style }) {
   return base64ToWavBlob(audio.data, audio.mime_type || 'audio/wav');
 }
 
-/**
- * Generates expressive WAV audio for one script line using Gemini 3.8 TTS.
- * Automatically splits mixed English + Khmer lines into pure-language segments
- * and enforces native Cambodian Khmer pronunciation on Khmer parts so Khmer
- * stays crystal clear even right after English phrases.
- */
 export async function synthesizeLine({
   apiKey,
   model = HIGH_FIDELITY_TTS_MODEL,
@@ -364,7 +464,7 @@ export async function synthesizeLine({
   smartBilingualSplit = true,
 }) {
   try {
-    const ai = createClient(apiKey);
+    const ai = createClient(apiKey, 'v1beta');
     const cleanText = String(text || '').trim();
     if (!cleanText) {
       throw new Error('Line text is empty.');
@@ -395,7 +495,6 @@ export async function synthesizeLine({
       return { blob, durationSec, bilingualSplitCount: 1 };
     }
 
-    // Bilingual line: synthesize each script-pure segment with native pronunciation, then stitch cleanly
     const wavParts = [];
     for (let i = 0; i < segments.length; i++) {
       const seg = segments[i];
@@ -429,7 +528,7 @@ export async function synthesizeLine({
 
 export async function listCustomStudioVoices(apiKey) {
   try {
-    const ai = createClient(apiKey);
+    const ai = createClient(apiKey, 'v1beta');
     const res = await ai.voices.list({
       type: ['prompted', 'replicated'],
       page_size: 100,

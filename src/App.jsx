@@ -88,6 +88,7 @@ export default function App() {
   const [showProjects, setShowProjects] = useState(false);
 
   const [isDirecting, setIsDirecting] = useState(false);
+  const [directorError, setDirectorError] = useState('');
   const [generatingLineIds, setGeneratingLineIds] = useState(() => new Set());
   const [batchProgress, setBatchProgress] = useState(null);
   const [quickMerging, setQuickMerging] = useState(false);
@@ -301,6 +302,7 @@ export default function App() {
       return;
     }
 
+    setDirectorError('');
     setIsDirecting(true);
     try {
       const result = await directScriptWithAI({
@@ -308,6 +310,7 @@ export default function App() {
         rawInput: activeProject.rawScript,
         contentMode: activeProject.contentMode,
         languageMode: activeProject.languageMode,
+        quotaSaver: Boolean(settings.quotaSaver),
         voiceVault,
       });
 
@@ -326,6 +329,7 @@ export default function App() {
         'success'
       );
     } catch (err) {
+      setDirectorError(err.message || 'AI Director failed.');
       showToast(err.message, 'error');
     } finally {
       setIsDirecting(false);
@@ -532,9 +536,9 @@ export default function App() {
 
       setBatchProgress({ done: i + 1, total: queue.length, statusText: '' });
 
-      // Gentle 2-second pacing between lines to stay under Free Tier per-minute limits
+      // Smooth 5-second pacing between lines to stay safely under 10 RPM with zero 429 errors
       if (i < queue.length - 1 && !stopBatchRef.current && result?.ok) {
-        await sleepWithCancel(2);
+        await sleepWithCancel(5);
       }
     }
 
@@ -1237,6 +1241,9 @@ export default function App() {
             onChangeLanguageMode={(val) => updateActiveProject({ languageMode: val })}
             ttsModel={settings.defaultModel}
             onChangeTtsModel={(val) => updateSettings({ defaultModel: val })}
+            quotaSaver={Boolean(settings.quotaSaver)}
+            onChangeQuotaSaver={(val) => updateSettings({ quotaSaver: val })}
+            directorError={directorError}
             isDirecting={isDirecting}
             hasApiKey={Boolean(settings.apiKey?.trim())}
             onOpenSettings={() => setShowSettings(true)}

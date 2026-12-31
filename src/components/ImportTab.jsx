@@ -29,6 +29,9 @@ export default function ImportTab({
   onChangeLanguageMode,
   ttsModel,
   onChangeTtsModel,
+  quotaSaver,
+  onChangeQuotaSaver,
+  directorError,
   isDirecting,
   hasApiKey,
   onOpenSettings,
@@ -223,7 +226,49 @@ export default function ImportTab({
             </button>
           ))}
         </div>
+
+        <div className="divider" />
+
+        <label
+          style={{
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: 9,
+            fontSize: 13.5,
+            cursor: 'pointer',
+          }}
+        >
+          <input
+            type="checkbox"
+            id="quota-saver-toggle"
+            style={{ marginTop: 4 }}
+            checked={Boolean(quotaSaver)}
+            onChange={(e) => onChangeQuotaSaver(e.target.checked)}
+          />
+          <span>
+            <strong>
+              {lang === 'km'
+                ? 'Quota Saver (សម្រាប់ Script វែង ៥–១០ នាទី)'
+                : 'Quota Saver (Long Script 5–10 min Mode)'}
+            </strong>
+            <br />
+            <span style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+              {lang === 'km'
+                ? 'រួមប្រយោគតួអង្គដដែលចូលគ្នា (៣–៥ ប្រយោគ/ជួរ) ដើម្បីកាត់បន្ថយចំនួនដង និងសន្សំ Quota ១០០ ដង/ថ្ងៃបាន ៣–៤ ដង។'
+                : 'Groups consecutive sentences by the same speaker into longer 20–35s blocks, saving 3–4× your 100/day free quota.'}
+            </span>
+          </span>
+        </label>
       </div>
+
+      {directorError && (
+        <div className="info-banner amber" role="alert">
+          <div style={{ flex: 1 }}>
+            <strong>{lang === 'km' ? 'AI Director មានបញ្ហា៖ ' : 'AI Director error: '}</strong>
+            {directorError}
+          </div>
+        </div>
+      )}
 
       {/* Action Buttons */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
