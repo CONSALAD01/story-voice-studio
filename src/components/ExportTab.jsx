@@ -10,6 +10,7 @@ import {
   CloudUpload,
 } from 'lucide-react';
 import { formatBytes } from '../services/wavUtils';
+import { formatDriveFolderPath } from '../services/googleDrive';
 import { t } from '../data/i18n';
 
 export default function ExportTab({
@@ -254,12 +255,27 @@ export default function ExportTab({
             {busyAction === 'drive' ? <Loader2 size={16} className="spin" /> : <CloudUpload size={16} />}
             <span>
               {driveConnected
-                ? t(lang, 'backupDriveBtn')
+                ? lang === 'km'
+                  ? 'រក្សាទុក Folder ពេញចូល Drive (Master + Lines + SRT + JSON)'
+                  : 'Save Full Folder to Drive (Master + Lines + SRT + JSON)'
                 : lang === 'km'
-                  ? 'ភ្ជាប់ & រក្សាទុកចូល Google Drive 5 TB'
-                  : 'Connect & Save Episode to 5 TB Google Drive'}
+                  ? 'ភ្ជាប់ & រក្សាទុក Folder ពេញចូល Google Drive 5 TB'
+                  : 'Connect & Save Full Folder to 5 TB Google Drive'}
             </span>
           </button>
+          <div
+            style={{
+              fontSize: 12,
+              color: 'var(--ink-secondary)',
+              background: 'var(--bg-subtle)',
+              padding: '7px 10px',
+              borderRadius: 8,
+              fontFamily: 'var(--font-mono)',
+              wordBreak: 'break-word',
+            }}
+          >
+            📁 My Drive / {formatDriveFolderPath(project.contentMode, project.title)} /
+          </div>
 
           <button
             type="button"

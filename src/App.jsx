@@ -205,6 +205,7 @@ export default function App() {
     kind,
     projectId,
     projectTitle,
+    contentMode = 'anime',
     speaker = '',
     voice = '',
     text = '',
@@ -220,6 +221,7 @@ export default function App() {
       kind, // 'master' | 'line'
       projectId,
       projectTitle,
+      contentMode,
       speaker,
       voice,
       text,
@@ -409,6 +411,7 @@ export default function App() {
         kind: 'line',
         projectId: activeProject.id,
         projectTitle: activeProject.title,
+        contentMode: activeProject.contentMode || 'anime',
         speaker: line.speaker,
         voice: voiceId,
         text: line.text,
@@ -784,13 +787,20 @@ export default function App() {
     let driveUploaded = false;
     if (settings.googleDriveAutoBackup && driveSession?.accessToken) {
       try {
-        const fname = `${sanitizeFilename(activeProject.title)}_master_${Date.now()}.${fmt}`;
+        const stamp = new Date().toISOString().slice(0, 10);
+        const fname = `${sanitizeFilename(activeProject.title)}_master_${stamp}.${fmt}`;
         await uploadFileToDrive(driveSession.accessToken, {
           filename: fname,
           blob: finalBlob,
           mimeType: fmt === 'wav' ? 'audio/wav' : 'audio/mpeg',
           description: `Master ${fmt.toUpperCase()} (${items.length} lines, ${durationSec.toFixed(1)}s)`,
+          contentMode: activeProject.contentMode || 'anime',
+          projectTitle: activeProject.title,
+          isLineClip: false,
+          kind: 'master',
         });
+        const refreshed = await listDriveFiles(driveSession.accessToken);
+        setDriveFiles(refreshed);
         driveUploaded = true;
       } catch {
         // Non-blocking: local master still succeeds
@@ -801,6 +811,7 @@ export default function App() {
       kind: 'master',
       projectId: activeProject.id,
       projectTitle: activeProject.title,
+      contentMode: activeProject.contentMode || 'anime',
       speaker: `${items.length} lines`,
       text: items
         .slice(0, 2)
@@ -879,46 +890,82 @@ export default function App() {
     const session = await ensureDriveConnected();
     if (!session) return;
     try {
-      const res = await buildMasterAudio(format || 'mp3');
+      const fmt = format || settings.audioFormat || 'mp3';
+      const res = await buildMasterAudio(fmt);
       if (!res) return;
       const base = sanitizeFilename(activeProject.title);
       const stamp = new Date().toISOString().slice(0, 10);
+      const contentMode = activeProject.contentMode || 'anime';
+      const projectTitle = activeProject.title;
 
-      await uploadFileToDrive(session.accessToken, {
-        filename: `${base}_${stamp}.${res.format}`,
+      // 1. Upload Master audio into Story Voice Studio / <Category> / <Project Title> /
+      const masterRes = await uploadFileToDrive(session.accessToken, {
+        filename: `${base}_Master_${stamp}.${res.format}`,
         blob: res.blob,
         mimeType: res.format === 'wav' ? 'audio/wav' : 'audio/mpeg',
-        description: `Story Voice Studio Master (${res.items.length} lines, ${res.durationSec.toFixed(1)}s)`,
+        description: `Master ${res.format.toUpperCase()} (${res.items.length} lines, ${res.durationSec.toFixed(1)}s)`,
+        contentMode,
+        projectTitle,
+        isLineClip: false,
+        kind: 'master',
       });
 
+      // 2. Upload Subtitles (.srt)
       const srt = generateSrtContent(res.items, { stripTags, includeSpeaker });
       await uploadFileToDrive(session.accessToken, {
         filename: `${base}_${stamp}.srt`,
         blob: new Blob([srt], { type: 'text/plain;charset=utf-8' }),
         mimeType: 'text/plain',
-        description: `SRT Subtitles for ${activeProject.title}`,
+        description: `SRT Subtitles for ${projectTitle}`,
+        contentMode,
+        projectTitle,
+        isLineClip: false,
+        kind: 'srt',
       });
 
+      // 3. Upload restorable Project Backup (.json)
       const projPayload = {
-        projectTitle: activeProject.title,
-        contentMode: activeProject.contentMode,
+        projectTitle,
+        contentMode,
         languageMode: activeProject.languageMode,
         cast: activeProject.cast,
         scenes: activeProject.scenes,
       };
       await uploadFileToDrive(session.accessToken, {
-        filename: `${base}_${stamp}_project.json`,
+        filename: `project_${stamp}.json`,
         blob: new Blob([JSON.stringify(projPayload, null, 2)], { type: 'application/json' }),
         mimeType: 'application/json',
-        description: `Project backup for ${activeProject.title}`,
+        description: `Restorable project backup for ${projectTitle}`,
+        contentMode,
+        projectTitle,
+        isLineClip: false,
+        kind: 'project',
       });
+
+      // 4. Upload every individual voiced line into .../ <Project Title> / Lines /
+      for (const item of res.items) {
+        const sPad = String(item.sceneNumber).padStart(2, '0');
+        const lPad = String(item.lineIndex).padStart(2, '0');
+        const spk = sanitizeFilename(item.speaker);
+        const lineBlob = fmt === 'wav' ? item.blob : await wavBlobToMp3Blob(item.blob);
+        await uploadFileToDrive(session.accessToken, {
+          filename: `S${sPad}_L${lPad}_${spk}.${fmt}`,
+          blob: lineBlob,
+          mimeType: fmt === 'wav' ? 'audio/wav' : 'audio/mpeg',
+          description: `${item.speaker}: ${String(item.text || '').slice(0, 120)}`,
+          contentMode,
+          projectTitle,
+          isLineClip: true,
+          kind: 'line',
+        });
+      }
 
       const refreshed = await listDriveFiles(session.accessToken);
       setDriveFiles(refreshed);
       showToast(
         settings.uiLang === 'km'
-          ? 'រក្សាទុក MP3 + SRT + Project ចូល Google Drive ជោគជ័យ!'
-          : 'Saved Master MP3 + SRT + Project JSON to Google Drive!',
+          ? `រក្សាទុកចូល "${masterRes.folderPath}" ជោគជ័យ! (Master + ${res.items.length} Lines + SRT + JSON)`
+          : `Saved to "${masterRes.folderPath}" (Master + ${res.items.length} Lines + SRT + JSON)!`,
         'success'
       );
     } catch (err) {
@@ -968,11 +1015,15 @@ export default function App() {
       const base = sanitizeFilename(
         item.kind === 'master' ? `${item.projectTitle}_master` : `${item.projectTitle}_${item.speaker}`
       );
-      await uploadFileToDrive(session.accessToken, {
+      const uploaded = await uploadFileToDrive(session.accessToken, {
         filename: `${base}.${fmt}`,
         blob,
         mimeType: fmt === 'wav' ? 'audio/wav' : 'audio/mpeg',
         description: `${item.projectTitle} — ${item.speaker || 'Master'}`,
+        contentMode: item.contentMode || activeProject.contentMode || 'anime',
+        projectTitle: item.projectTitle || activeProject.title,
+        isLineClip: item.kind === 'line',
+        kind: item.kind === 'master' ? 'master' : 'line',
       });
       setHistoryItems((prev) =>
         prev.map((h) => (h.id === item.id ? { ...h, driveUploaded: true } : h))
@@ -980,7 +1031,9 @@ export default function App() {
       const refreshed = await listDriveFiles(session.accessToken);
       setDriveFiles(refreshed);
       showToast(
-        settings.uiLang === 'km' ? 'ផ្ញើចូល Google Drive ជោគជ័យ!' : 'Uploaded to Google Drive!',
+        settings.uiLang === 'km'
+          ? `ផ្ញើចូល "${uploaded.folderPath}" ជោគជ័យ!`
+          : `Uploaded to "${uploaded.folderPath}"!`,
         'success'
       );
     } catch (err) {

@@ -13,9 +13,10 @@ import {
   HardDrive,
   Loader2,
   ExternalLink,
+  Folder,
 } from 'lucide-react';
 import { formatBytes } from '../services/wavUtils';
-import { formatStorageQuota } from '../services/googleDrive';
+import { formatStorageQuota, formatDriveFolderPath } from '../services/googleDrive';
 import { t } from '../data/i18n';
 
 function formatRelativeDate(ts) {
@@ -57,6 +58,7 @@ export default function HistoryTab({
 }) {
   const [sourceTab, setSourceTab] = useState('local');
   const [filterType, setFilterType] = useState('all');
+  const [driveFilter, setDriveFilter] = useState('all');
   const [query, setQuery] = useState('');
 
   const filteredLocal = useMemo(() => {
@@ -73,16 +75,40 @@ export default function HistoryTab({
     });
   }, [historyItems, filterType, query]);
 
-  const filteredDrive = useMemo(() => {
+  const groupedDrive = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return (driveFiles || []).filter((f) => {
+    const list = (driveFiles || []).filter((f) => {
+      const kind = f.appProperties?.svsKind || '';
+      const isJson = String(f.mimeType || '').includes('json') || /\.json$/i.test(f.name || '');
+      const isAudio =
+        String(f.mimeType || '').startsWith('audio/') || /\.(mp3|wav)$/i.test(f.name || '');
+
+      if (driveFilter === 'master' && kind !== 'master' && !(isAudio && kind !== 'line')) return false;
+      if (driveFilter === 'line' && kind !== 'line') return false;
+      if (driveFilter === 'project' && !isJson && kind !== 'project') return false;
+
       if (!q) return true;
       return (
         String(f.name || '').toLowerCase().includes(q) ||
-        String(f.description || '').toLowerCase().includes(q)
+        String(f.description || '').toLowerCase().includes(q) ||
+        String(f.appProperties?.svsProject || '').toLowerCase().includes(q) ||
+        String(f.appProperties?.svsCategory || '').toLowerCase().includes(q)
       );
     });
-  }, [driveFiles, query]);
+
+    // Group files by Category / Project folder cleanly
+    const map = new Map();
+    for (const f of list) {
+      const cat = f.appProperties?.svsCategory || 'Story Voice Studio';
+      const proj = f.appProperties?.svsProject || (lang === 'km' ? 'ឯកសារទូទៅ' : 'General Files');
+      const key = `${cat}::${proj}`;
+      if (!map.has(key)) {
+        map.set(key, { category: cat, project: proj, files: [] });
+      }
+      map.get(key).files.push(f);
+    }
+    return Array.from(map.values());
+  }, [driveFiles, driveFilter, query, lang]);
 
   const quotaText = formatStorageQuota(driveSession?.storageQuota);
 
@@ -250,7 +276,9 @@ export default function HistoryTab({
                     <span>{formatRelativeDate(item.createdAt)}</span>
                     {item.voice && <span>Voice: {item.voice}</span>}
                     {item.driveUploaded && (
-                      <span style={{ color: 'var(--sage)', fontWeight: 600 }}>✓ On Google Drive</span>
+                      <span style={{ color: 'var(--sage)', fontWeight: 600 }}>
+                        ✓ Drive: {formatDriveFolderPath(item.contentMode, item.projectTitle, item.kind === 'line')}
+                      </span>
                     )}
                   </div>
 
@@ -279,7 +307,7 @@ export default function HistoryTab({
                         className="btn btn-sm btn-subtle"
                         disabled={isUploading}
                         onClick={() => onUploadHistoryToDrive(item)}
-                        title="Back up this audio to your 5 TB Google Drive"
+                        title="Back up into its Category / Project folder on your 5 TB Google Drive"
                       >
                         {isUploading ? <Loader2 size={13} className="spin" /> : <CloudUpload size={13} />}
                         <span>{t(lang, 'saveToDrive')}</span>
@@ -313,7 +341,7 @@ export default function HistoryTab({
           )}
         </>
       ) : (
-        /* Google Drive 5 TB Cloud History View */
+        /* Google Drive 5 TB Cloud History View (Grouped by Category & Project) */
         <div>
           {!driveSession ? (
             <div className="empty-state">
@@ -325,8 +353,8 @@ export default function HistoryTab({
               </h3>
               <p>
                 {lang === 'km'
-                  ? 'រក្សាទុកឯកសារ MP3, Subtitle (.srt) និងគម្រោងទាំងអស់ទៅក្នុង Folder "Story Voice Studio" លើ Google Drive របស់អ្នក ដើម្បីចូលមើលពីទូរស័ព្ទណាក៏បាន។'
-                  : 'Back up Master MP3s, SRT subtitles, and project backups into a dedicated "Story Voice Studio" folder on your own Google Drive.'}
+                  ? 'App នឹងបង្កើត Folder តាមប្រភេទ (Anime / Short Drama / Education / Language) → តាមឈ្មោះ Project ដោយស្វ័យប្រវត្តិលើ Google Drive របស់អ្នក។'
+                  : 'Automatically organizes Master MP3s, individual Lines, SRT subtitles, and project backups into Category / Project folders on your 5 TB Google Drive.'}
               </p>
               <div style={{ display: 'flex', gap: 8, justifyContent: 'center', flexWrap: 'wrap' }}>
                 {hasDriveClientId ? (
@@ -356,132 +384,194 @@ export default function HistoryTab({
             </div>
           ) : (
             <>
-              <div className="info-banner sage">
-                <Cloud size={18} style={{ flexShrink: 0, marginTop: 2 }} />
-                <div style={{ flex: 1 }}>
+              <div className="info-banner sage" style={{ alignItems: 'center' }}>
+                <Cloud size={18} style={{ flexShrink: 0 }} />
+                <div style={{ flex: 1, minWidth: 0 }}>
                   <strong>{driveSession.user?.emailAddress || t(lang, 'driveConnected')}</strong>
                   {quotaText && <div style={{ fontSize: 12.5 }}>Storage: {quotaText}</div>}
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-secondary"
-                  disabled={loadingDrive}
-                  onClick={onRefreshDrive}
-                >
-                  {loadingDrive ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}
-                  <span>{t(lang, 'refreshDrive')}</span>
-                </button>
+                <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                  {driveSession.rootFolderUrl && (
+                    <a
+                      href={driveSession.rootFolderUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-sm btn-secondary"
+                      style={{ textDecoration: 'none' }}
+                      title="Open Story Voice Studio folder in Google Drive"
+                    >
+                      <ExternalLink size={13} />
+                      <span>Drive</span>
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-secondary"
+                    disabled={loadingDrive}
+                    onClick={onRefreshDrive}
+                  >
+                    {loadingDrive ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}
+                    <span>{t(lang, 'refreshDrive')}</span>
+                  </button>
+                </div>
               </div>
 
-              {filteredDrive.length === 0 ? (
+              {/* Drive Filter Chips */}
+              <div className="chip-row" style={{ marginBottom: 14 }}>
+                {[
+                  { id: 'all', label: t(lang, 'filterAll') },
+                  { id: 'master', label: t(lang, 'filterMasters') },
+                  { id: 'line', label: t(lang, 'filterLines') },
+                  { id: 'project', label: lang === 'km' ? 'គម្រោង (.json)' : 'Projects (.json)' },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={`chip ${driveFilter === f.id ? 'active' : ''}`}
+                    onClick={() => setDriveFilter(f.id)}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              {groupedDrive.length === 0 ? (
                 <div className="panel" style={{ textAlign: 'center', color: 'var(--ink-secondary)' }}>
                   {lang === 'km'
                     ? 'មិនទាន់មានឯកសារក្នុង Folder "Story Voice Studio" លើ Drive នៅឡើយទេ។'
-                    : 'No files in your "Story Voice Studio" Drive folder yet. Save any MP3 or episode to Drive!'}
+                    : 'No files in your "Story Voice Studio" Drive folders yet. Save any MP3 or episode to Drive!'}
                 </div>
               ) : (
-                filteredDrive.map((f) => {
-                  const isAudio =
-                    String(f.mimeType || '').startsWith('audio/') ||
-                    /\.(mp3|wav)$/i.test(f.name || '');
-                  const isJson =
-                    String(f.mimeType || '').includes('json') || /\.json$/i.test(f.name || '');
-                  const isPlaying = playingHistoryId === `drive::${f.id}`;
-
-                  return (
-                    <article key={f.id} className="line-card">
-                      <div className="line-top">
-                        <div className="line-speaker-row" style={{ minWidth: 0 }}>
-                          <span
-                            className="scene-badge"
-                            style={{
-                              background: isAudio
-                                ? 'var(--sage)'
-                                : isJson
-                                  ? 'var(--accent)'
-                                  : 'var(--ink-secondary)',
-                            }}
-                          >
-                            {isAudio ? 'AUDIO' : isJson ? 'PROJECT' : 'FILE'}
-                          </span>
-                          <strong
-                            style={{
-                              fontSize: 13.5,
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                              maxWidth: 220,
-                            }}
-                          >
-                            {f.name}
-                          </strong>
-                        </div>
-                        {f.size && <span className="take-badge">{formatBytes(Number(f.size))}</span>}
+                groupedDrive.map((group) => (
+                  <div key={`${group.category}::${group.project}`} className="scene-block">
+                    <div className="scene-header" style={{ marginBottom: 8 }}>
+                      <div className="scene-title-group" style={{ flex: 1 }}>
+                        <span className="scene-badge" style={{ background: 'var(--accent)' }}>
+                          {group.category}
+                        </span>
+                        <Folder size={15} color="var(--ink-secondary)" style={{ flexShrink: 0 }} />
+                        <span className="scene-name">{group.project}</span>
                       </div>
+                      <span className="take-badge">{group.files.length} files</span>
+                    </div>
 
-                      <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginBottom: 9 }}>
-                        {formatRelativeDate(f.createdTime)}
-                        {f.description ? ` · ${f.description}` : ''}
-                      </div>
+                    {group.files.map((f) => {
+                      const kind = f.appProperties?.svsKind || '';
+                      const isAudio =
+                        String(f.mimeType || '').startsWith('audio/') ||
+                        /\.(mp3|wav)$/i.test(f.name || '');
+                      const isJson =
+                        String(f.mimeType || '').includes('json') || /\.json$/i.test(f.name || '');
+                      const isPlaying = playingHistoryId === `drive::${f.id}`;
 
-                      <div className="line-controls-row" style={{ marginTop: 0 }}>
-                        <div className="line-audio-actions">
-                          {isAudio && (
+                      const badgeLabel =
+                        kind === 'master'
+                          ? 'MASTER'
+                          : kind === 'line'
+                            ? 'LINE'
+                            : isJson
+                              ? 'PROJECT'
+                              : isAudio
+                                ? 'AUDIO'
+                                : 'SRT';
+
+                      return (
+                        <article key={f.id} className="line-card">
+                          <div className="line-top">
+                            <div className="line-speaker-row" style={{ minWidth: 0 }}>
+                              <span
+                                className="scene-badge"
+                                style={{
+                                  background:
+                                    kind === 'master' || (isAudio && kind !== 'line')
+                                      ? 'var(--sage)'
+                                      : isJson
+                                        ? 'var(--accent)'
+                                        : 'var(--ink-primary)',
+                                }}
+                              >
+                                {badgeLabel}
+                              </span>
+                              <strong
+                                style={{
+                                  fontSize: 13.5,
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                  maxWidth: 210,
+                                }}
+                              >
+                                {f.name}
+                              </strong>
+                            </div>
+                            {f.size && <span className="take-badge">{formatBytes(Number(f.size))}</span>}
+                          </div>
+
+                          <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginBottom: 9 }}>
+                            {formatRelativeDate(f.createdTime)}
+                            {f.description ? ` · ${f.description}` : ''}
+                          </div>
+
+                          <div className="line-controls-row" style={{ marginTop: 0 }}>
+                            <div className="line-audio-actions">
+                              {isAudio && (
+                                <button
+                                  type="button"
+                                  className={`btn btn-sm ${isPlaying ? 'btn-primary' : 'btn-sage'}`}
+                                  onClick={() => onPlayDriveFile(f)}
+                                >
+                                  {isPlaying ? <Square size={13} /> : <Play size={13} />}
+                                  <span>{isPlaying ? t(lang, 'pause') : t(lang, 'play')}</span>
+                                </button>
+                              )}
+
+                              {isJson && (
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-primary"
+                                  onClick={() => onRestoreDriveProject(f)}
+                                >
+                                  <FolderOpen size={13} />
+                                  <span>{t(lang, 'restoreProject')}</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                className="btn btn-sm btn-secondary"
+                                onClick={() => onDownloadDriveFile(f)}
+                              >
+                                <Download size={13} />
+                                <span>{lang === 'km' ? 'ទាញយក' : 'Download'}</span>
+                              </button>
+
+                              {f.webViewLink && (
+                                <a
+                                  href={f.webViewLink}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="icon-btn"
+                                  title="Open in Google Drive"
+                                >
+                                  <ExternalLink size={14} />
+                                </a>
+                              )}
+                            </div>
+
                             <button
                               type="button"
-                              className={`btn btn-sm ${isPlaying ? 'btn-primary' : 'btn-sage'}`}
-                              onClick={() => onPlayDriveFile(f)}
+                              className="icon-btn btn-danger-ghost"
+                              title="Delete from Google Drive"
+                              onClick={() => onDeleteDriveFile(f)}
                             >
-                              {isPlaying ? <Square size={13} /> : <Play size={13} />}
-                              <span>{isPlaying ? t(lang, 'pause') : t(lang, 'play')}</span>
+                              <Trash2 size={14} />
                             </button>
-                          )}
-
-                          {isJson && (
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-primary"
-                              onClick={() => onRestoreDriveProject(f)}
-                            >
-                              <FolderOpen size={13} />
-                              <span>{t(lang, 'restoreProject')}</span>
-                            </button>
-                          )}
-
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-secondary"
-                            onClick={() => onDownloadDriveFile(f)}
-                          >
-                            <Download size={13} />
-                            <span>{lang === 'km' ? 'ទាញយក' : 'Download'}</span>
-                          </button>
-
-                          {f.webViewLink && (
-                            <a
-                              href={f.webViewLink}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="icon-btn"
-                              title="Open in Google Drive"
-                            >
-                              <ExternalLink size={14} />
-                            </a>
-                          )}
-                        </div>
-
-                        <button
-                          type="button"
-                          className="icon-btn btn-danger-ghost"
-                          title="Delete from Google Drive"
-                          onClick={() => onDeleteDriveFile(f)}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    </article>
-                  );
-                })
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                ))
               )}
             </>
           )}
