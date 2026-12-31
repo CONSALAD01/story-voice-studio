@@ -1,0 +1,269 @@
+import { useMemo, useRef } from 'react';
+import {
+  Upload,
+  Sparkles,
+  FileJson,
+  Scissors,
+  Trash2,
+  Loader2,
+  BookOpen,
+  CheckCircle2,
+} from 'lucide-react';
+import {
+  CONTENT_MODES,
+  LANGUAGE_MODES,
+  TTS_MODELS,
+  SAMPLE_STORY_TEXT,
+  SAMPLE_WORKFLOW_JSON,
+} from '../data/voices';
+import { detectJsonScript } from '../services/scriptParser';
+import { t } from '../data/i18n';
+
+export default function ImportTab({
+  lang,
+  rawScript,
+  onChangeRawScript,
+  contentMode,
+  onChangeContentMode,
+  languageMode,
+  onChangeLanguageMode,
+  ttsModel,
+  onChangeTtsModel,
+  isDirecting,
+  hasApiKey,
+  onOpenSettings,
+  onRunAiDirector,
+  onImportJsonInstant,
+  onQuickSplitOffline,
+}) {
+  const fileInputRef = useRef(null);
+
+  const jsonInfo = useMemo(() => detectJsonScript(rawScript), [rawScript]);
+
+  const handleFileUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = String(reader.result || '');
+      onChangeRawScript(content);
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleSelectMode = (modeId) => {
+    onChangeContentMode(modeId);
+    const found = CONTENT_MODES.find((m) => m.id === modeId);
+    if (found?.defaultModel) {
+      onChangeTtsModel(found.defaultModel);
+    }
+  };
+
+  return (
+    <section aria-label="Import Script">
+      <div className="page-header">
+        <h1>{t(lang, 'importTitle')}</h1>
+        <p>{t(lang, 'importSubtitle')}</p>
+      </div>
+
+      {!hasApiKey && (
+        <div className="info-banner amber">
+          <div style={{ flex: 1 }}>
+            <strong>{lang === 'km' ? 'ជំហានដំបូង៖' : 'First step:'}</strong>{' '}
+            {lang === 'km'
+              ? 'បញ្ចូល Google AI Studio API Key របស់អ្នកជាមុនសិន ដើម្បីឲ្យ AI បំបែក Script និងបង្កើតសំឡេង។'
+              : 'Add your Google AI Studio API Key first so AI can direct your script and generate voices.'}
+          </div>
+          <button type="button" className="btn btn-sm btn-primary" onClick={onOpenSettings}>
+            {t(lang, 'apiKeyNeeded')}
+          </button>
+        </div>
+      )}
+
+      {/* Script / JSON Input Panel */}
+      <div className="panel">
+        <div className="panel-header">
+          <h2 className="panel-title">
+            <BookOpen size={16} />
+            <span>{lang === 'km' ? '១. បញ្ចូលរឿង ឬ ឯកសារ JSON' : '1. Paste Script or Upload JSON'}</span>
+          </h2>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".txt,.md,.json,.srt,text/plain,application/json"
+            className="sr-only"
+            onChange={handleFileUpload}
+          />
+          <button
+            type="button"
+            id="upload-script-btn"
+            className="btn btn-sm btn-secondary"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Upload size={14} />
+            <span>{t(lang, 'uploadFile')}</span>
+          </button>
+        </div>
+
+        <textarea
+          id="script-textarea"
+          className="textarea"
+          rows={7}
+          value={rawScript}
+          onChange={(e) => onChangeRawScript(e.target.value)}
+          placeholder={t(lang, 'pastePlaceholder')}
+        />
+
+        <div className="chip-row" style={{ marginTop: 10 }}>
+          <button
+            type="button"
+            id="load-sample-story-btn"
+            className="chip"
+            onClick={() => {
+              onChangeRawScript(SAMPLE_STORY_TEXT);
+              handleSelectMode('drama');
+              onChangeLanguageMode('km');
+            }}
+          >
+            {t(lang, 'loadSampleStory')}
+          </button>
+          <button
+            type="button"
+            id="load-sample-json-btn"
+            className="chip"
+            onClick={() => {
+              onChangeRawScript(SAMPLE_WORKFLOW_JSON);
+              handleSelectMode('language');
+              onChangeLanguageMode('km-en');
+            }}
+          >
+            <FileJson size={13} />
+            <span>{t(lang, 'loadSampleJson')}</span>
+          </button>
+          {rawScript.trim() && (
+            <button
+              type="button"
+              className="chip"
+              onClick={() => onChangeRawScript('')}
+              style={{ marginLeft: 'auto' }}
+            >
+              <Trash2 size={13} />
+              <span>{t(lang, 'clearText')}</span>
+            </button>
+          )}
+        </div>
+
+        {jsonInfo && jsonInfo.lineCount > 0 && (
+          <div className="info-banner sage" style={{ marginTop: 12, marginBottom: 0 }}>
+            <CheckCircle2 size={18} style={{ flexShrink: 0, marginTop: 2 }} />
+            <div style={{ flex: 1 }}>
+              <strong>{t(lang, 'jsonDetected')}:</strong> {jsonInfo.sceneCount}{' '}
+              {lang === 'en' && jsonInfo.sceneCount === 1 ? 'scene' : t(lang, 'scenes')},{' '}
+              {jsonInfo.lineCount}{' '}
+              {lang === 'en' && jsonInfo.lineCount === 1 ? 'line' : t(lang, 'lines')}.{' '}
+              {lang === 'km'
+                ? 'អ្នកអាចទាញចូលភ្លាមៗដោយមិនអស់ Token ឬឲ្យ AI ជួយកែសម្រួលអារម្មណ៍បន្ថែម!'
+                : 'Import instantly at zero AI cost, or let AI Director enrich styles & vocal tags.'}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Content Mode & Language Panel */}
+      <div className="panel">
+        <span className="field-label">{t(lang, 'contentMode')}</span>
+        <div className="mode-grid">
+          {CONTENT_MODES.map((mode) => (
+            <button
+              key={mode.id}
+              type="button"
+              id={`mode-${mode.id}`}
+              className={`mode-card ${contentMode === mode.id ? 'active' : ''}`}
+              onClick={() => handleSelectMode(mode.id)}
+            >
+              <div className="mode-card-title">{lang === 'km' ? mode.labelKm : mode.label}</div>
+              <div className="mode-card-hint">{lang === 'km' ? mode.hintKm : mode.hint}</div>
+            </button>
+          ))}
+        </div>
+
+        <div className="divider" />
+
+        <span className="field-label">{t(lang, 'languageMode')}</span>
+        <div className="chip-row" style={{ marginBottom: 14 }}>
+          {LANGUAGE_MODES.map((lm) => (
+            <button
+              key={lm.id}
+              type="button"
+              className={`chip ${languageMode === lm.id ? 'active' : ''}`}
+              onClick={() => onChangeLanguageMode(lm.id)}
+            >
+              {lang === 'km' ? lm.labelKm : lm.label}
+            </button>
+          ))}
+        </div>
+
+        <span className="field-label">{t(lang, 'ttsModel')}</span>
+        <div className="two-col">
+          {TTS_MODELS.map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              className={`mode-card ${ttsModel === m.id ? 'active' : ''}`}
+              onClick={() => onChangeTtsModel(m.id)}
+            >
+              <div className="mode-card-title" style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+                <span>{m.label}</span>
+              </div>
+              <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--accent)', marginBottom: 2 }}>
+                {lang === 'km' ? m.badgeKm : m.badge}
+              </div>
+              <div className="mode-card-hint">{lang === 'km' ? m.descKm : m.desc}</div>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Action Buttons */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+        {jsonInfo && jsonInfo.lineCount > 0 && (
+          <button
+            type="button"
+            id="instant-json-import-btn"
+            className="btn btn-sage btn-block"
+            disabled={isDirecting}
+            onClick={() => onImportJsonInstant(jsonInfo.parsed)}
+          >
+            <FileJson size={18} />
+            <span>{t(lang, 'instantJsonBtn')}</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          id="ai-direct-btn"
+          className="btn btn-primary btn-block"
+          disabled={isDirecting || !rawScript.trim()}
+          onClick={onRunAiDirector}
+        >
+          {isDirecting ? <Loader2 size={18} className="spin" /> : <Sparkles size={18} />}
+          <span>{isDirecting ? t(lang, 'aiDirecting') : t(lang, 'aiDirectBtn')}</span>
+        </button>
+
+        {rawScript.trim() && (!jsonInfo || jsonInfo.lineCount === 0) && (
+          <button
+            type="button"
+            id="quick-split-btn"
+            className="btn btn-secondary btn-block"
+            disabled={isDirecting}
+            onClick={onQuickSplitOffline}
+          >
+            <Scissors size={16} />
+            <span>{t(lang, 'quickSplitBtn')}</span>
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
