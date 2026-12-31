@@ -20,6 +20,7 @@ export default function ExportTab({
   driveConnected,
   onUpdateSettings,
   onBuildMasterAudio,
+  onDownloadMasterBlob,
   onExportZip,
   onExportSrt,
   onExportProjectJson,
@@ -195,17 +196,18 @@ export default function ExportTab({
         {masterUrl && masterBlob && (
           <div style={{ marginTop: 12 }}>
             <audio controls src={masterUrl} className="master-player" />
-            <a
-              href={masterUrl}
-              download={`${(project.title || 'story_master').replace(/\s+/g, '_')}.${masterFormat}`}
+            <button
+              type="button"
+              id="download-master-btn"
               className="btn btn-sage btn-block"
-              style={{ marginTop: 10, textDecoration: 'none' }}
+              style={{ marginTop: 10 }}
+              onClick={() => onDownloadMasterBlob?.(masterBlob, masterFormat)}
             >
               <Download size={16} />
               <span>
                 {t(lang, 'downloadMaster')} (.{masterFormat})
               </span>
-            </a>
+            </button>
           </div>
         )}
       </div>

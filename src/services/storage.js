@@ -29,6 +29,8 @@ export const DEFAULT_SETTINGS = {
   quotaSaver: true,
   preferredNarratorGender: 'male',
   preferredNarratorAge: 'adult',
+  pronunciationRules: 'វិទូ = វិតូ',
+  downloadMode: 'picker', // 'picker' (Save As / Phone Folder & Share sheet) | 'instant' (Direct Downloads)
 };
 
 export function loadSettings() {

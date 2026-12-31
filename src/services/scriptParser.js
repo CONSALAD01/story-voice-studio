@@ -1,8 +1,29 @@
 import JSZip from 'jszip';
-import { PREBUILT_VOICES, pickVoiceByPreference } from '../data/voices';
+import { PREBUILT_VOICES, pickVoiceByPreference, buildGenreStyleHint } from '../data/voices';
 
 export function makeId(prefix = 'id') {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+const FIRST_PERSON_ALIASES = new Set([
+  'narrator',
+  'me',
+  'i',
+  'myself',
+  'ខ្ញុំ',
+  'អ្នកនិទាន',
+  'អ្នកនិទានរឿង',
+  'narrator (ខ្ញុំ)',
+  'narrator (me)',
+  'protagonist (i)',
+]);
+
+export function normalizeFirstPersonSpeaker(rawSpeaker) {
+  const clean = String(rawSpeaker || 'Narrator').trim() || 'Narrator';
+  if (FIRST_PERSON_ALIASES.has(clean.toLowerCase())) {
+    return 'Narrator';
+  }
+  return clean;
 }
 
 function pickFallbackVoice(
@@ -116,7 +137,7 @@ export function extractScenesFromJson(data, voiceVault = {}) {
   let speakerIdx = 0;
 
   const ensureSpeaker = (rawSpeaker, suggestedVoice) => {
-    const name = String(rawSpeaker || 'Narrator').trim() || 'Narrator';
+    const name = normalizeFirstPersonSpeaker(rawSpeaker);
     if (!speakerVoiceMap[name]) {
       const fallback = pickFallbackVoice(name, speakerIdx++, voiceVault);
       speakerVoiceMap[name] = {
@@ -665,16 +686,47 @@ export function packScenesIntoEpisodeBlocks(scenes, { maxCharsPerBlock = 5200 } 
 }
 
 /**
- * Estimates how many episode blocks a raw script will pack into when Quota Saver is ON (~5,200 chars / ~7-8 min per block).
+ * Estimates spoken character count, audio duration (~780 Khmer chars/min or ~960 English chars/min),
+ * estimated Quota-Saver request count, and whether the script exceeds the recommended 10-minute target.
  */
-export function estimatePackedBlockCount(rawText, maxCharsPerBlock = 5200) {
+export function estimateScriptMetrics(rawText, maxCharsPerBlock = 5200) {
   const cleanedLines = String(rawText || '')
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter((l) => l && !isScriptMetadataLine(l) && !extractTitleFromLine(l));
-  const totalChars = cleanedLines.reduce((acc, l) => acc + l.length, 0);
-  if (totalChars === 0) return 0;
-  return totalChars <= 5400 ? 1 : Math.max(2, Math.ceil(totalChars / maxCharsPerBlock));
+  const combined = cleanedLines.join(' ');
+  const chars = combined.length;
+  if (chars === 0) {
+    return {
+      chars: 0,
+      estimatedMinutes: 0,
+      estimatedRequests: 0,
+      overTenMin: false,
+      recommendedMaxChars: 7800,
+      isKhmer: true,
+    };
+  }
+  const khmerChars = (combined.match(/[\u1780-\u17FF]/g) || []).length;
+  const isKhmer = khmerChars >= chars * 0.2;
+  const charsPerMin = isKhmer ? 780 : 960;
+  const recommendedMaxChars = isKhmer ? 7800 : 9600;
+  const estimatedMinutes = Number((chars / charsPerMin).toFixed(1));
+  const estimatedRequests = chars <= 5400 ? 1 : Math.max(2, Math.ceil(chars / maxCharsPerBlock));
+  return {
+    chars,
+    estimatedMinutes,
+    estimatedRequests,
+    overTenMin: estimatedMinutes > 10.2,
+    recommendedMaxChars,
+    isKhmer,
+  };
+}
+
+/**
+ * Estimates how many episode blocks a raw script will pack into when Quota Saver is ON (~5,200 chars / ~7-8 min per block).
+ */
+export function estimatePackedBlockCount(rawText, maxCharsPerBlock = 5200) {
+  return estimateScriptMetrics(rawText, maxCharsPerBlock).estimatedRequests;
 }
 
 /**
@@ -682,8 +734,9 @@ export function estimatePackedBlockCount(rawText, maxCharsPerBlock = 5200) {
  *   Scene 1: Title
  *   Speaker: Line of dialogue
  *   or plain multi-paragraph Khmer/English storytelling scripts (.docx / .txt).
- * Works instantly without using any API tokens, honors chosen narrator gender/age,
- * and auto-packs single-narrator or 2-speaker dialogues into minimal blocks when quotaSaver is ON.
+ * Works instantly without using any API tokens, honors chosen narrator gender/age and genres,
+ * unifies first-person narrator aliases, and auto-packs single-narrator or 2-speaker dialogues
+ * into minimal blocks when quotaSaver is ON.
  */
 export function quickSplitRawScript(
   rawText,
@@ -691,6 +744,7 @@ export function quickSplitRawScript(
   {
     quotaSaver = false,
     contentMode = 'drama',
+    genres = [],
     narratorGender = 'male',
     narratorAge = 'adult',
   } = {}
@@ -704,10 +758,12 @@ export function quickSplitRawScript(
   const cast = {};
   let speakerIdx = 0;
   let detectedTitle = '';
-  const defaultStyle = MODE_DEFAULT_STYLES[contentMode] || MODE_DEFAULT_STYLES.drama;
+  const genreHint = buildGenreStyleHint(genres);
+  const baseModeStyle = MODE_DEFAULT_STYLES[contentMode] || MODE_DEFAULT_STYLES.drama;
+  const defaultStyle = genreHint ? genreHint : baseModeStyle;
 
   const ensureSpeaker = (name) => {
-    const clean = name.trim() || 'Narrator';
+    const clean = normalizeFirstPersonSpeaker(name);
     if (!cast[clean]) {
       cast[clean] = {
         name: clean,

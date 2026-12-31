@@ -1,16 +1,38 @@
 import { GoogleGenAI } from '@google/genai';
-import { CONTENT_MODES, PREBUILT_VOICES } from '../data/voices';
+import { CONTENT_MODES, PREBUILT_VOICES, STORY_GENRES, buildGenreStyleHint } from '../data/voices';
 import { base64ToWavBlob, getWavDurationSec, mergeWavSegments } from './wavUtils';
-import { makeId } from './scriptParser';
+import { makeId, normalizeFirstPersonSpeaker } from './scriptParser';
 
-// Ordered fallback chain for AI Script Director (starts with Gemini Helium, falls back cleanly if a model lacks Free Tier quota or availability)
+// Ordered fallback chain of verified Free-Tier-capable Gemini text models for AI Script Director
 const DIRECTOR_MODELS = [
-  'gemini-helium',
   'gemini-4-hydrogen',
-  'gemini-3.5-flash-lite',
   'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
 ];
 const HIGH_FIDELITY_TTS_MODEL = 'gemini-3.8-flash-tts';
+
+/**
+ * Applies user-defined pronunciation fixes (e.g. "វិទូ = វិតូ") right before sending text to Gemini TTS,
+ * without altering the displayed script or exported .srt subtitles.
+ */
+export function applyPronunciationFixes(text, rulesText = '') {
+  let out = String(text || '');
+  if (!out || !rulesText || !String(rulesText).trim()) return out;
+
+  const lines = String(rulesText).split(/\r?\n/);
+  for (const raw of lines) {
+    const cleaned = raw.trim();
+    if (!cleaned || cleaned.startsWith('#')) continue;
+    const sepIdx = cleaned.search(/[=→]/);
+    if (sepIdx <= 0) continue;
+    const from = cleaned.slice(0, sepIdx).trim();
+    const to = cleaned.slice(sepIdx + 1).replace(/^>/, '').trim();
+    if (from && to && from !== to) {
+      out = out.split(from).join(to);
+    }
+  }
+  return out;
+}
 
 function createClient(apiKey, apiVersion = 'v1beta') {
   const key = String(apiKey || '').trim();
@@ -285,6 +307,7 @@ const DIRECTOR_JSON_SCHEMA = {
 export function buildGeminiProDirectorPrompt({
   rawInput,
   contentMode = 'anime',
+  genres = [],
   languageMode = 'auto',
   quotaSaver = false,
   narratorGender = 'male',
@@ -292,6 +315,10 @@ export function buildGeminiProDirectorPrompt({
   voiceVault = {},
 }) {
   const modeObj = CONTENT_MODES.find((m) => m.id === contentMode) || CONTENT_MODES[0];
+  const genreLabels = (genres || [])
+    .map((id) => STORY_GENRES.find((g) => g.id === id)?.label)
+    .filter(Boolean);
+  const genreHint = buildGenreStyleHint(genres);
   const allowedVoicesList = PREBUILT_VOICES.map(
     (v) => `${v.id} (${v.gender}, ${v.ageTag}, ${v.trait}: ${v.bestFor})`
   ).join('\n');
@@ -309,12 +336,13 @@ export function buildGeminiProDirectorPrompt({
           : 'Preserve the EXACT language(s) of the input script (including Khmer, English, or bilingual). When switching between full English and Khmer sentences, split them into consecutive separate lines so Khmer pronunciation stays crystal clear.';
 
   const pacingRule = quotaSaver
-    ? 'QUOTA SAVER MODE (FREE-TIER EPISODE PACKER): Pack consecutive narration paragraphs spoken by the SAME speaker into only 3–4 larger blocks total for a 5–12 min script (~1,500–2,200 characters or ~2–3 minutes per block, separated by blank lines and <short pause> / <long pause> tags) so the whole story takes only 3–4 TTS requests. Keep different speakers separate only when a distinct character speaks.'
+    ? 'QUOTA SAVER MODE (FREE-TIER EPISODE PACKER): Keep single-speaker narration cohesive and group consecutive turns cleanly so the app can pack a 5–10 min script into minimal API calls (1–3 blocks total). Only create separate speaker turns when another distinct character actually speaks.'
     : 'Break into clear scenes and bite-sized spoken lines (1–3 sentences per line) so each line is easy to listen to and re-roll individually.';
 
   return `You are my Voice Director for Story Voice Studio (powered by Google Gemini 3.8 TTS).
 
 CONTENT TYPE: ${modeObj.label}
+${genreLabels.length ? `STORY GENRES: ${genreLabels.join(' + ')} (blend these moods naturally: ${genreHint})` : ''}
 DIRECTION STYLE: ${modeObj.directorPrompt}
 PREFERRED NARRATOR VOICE: ${narratorGender} (${narratorAge}) — match each character's gender strictly using the male/female labels below!
 LANGUAGE RULE: ${languageRule}
@@ -322,10 +350,12 @@ PACING RULE: ${pacingRule}
 
 STRICT OUTPUT RULES:
 1. Reply with ONLY ONE valid JSON code block (\`\`\`json ... \`\`\`) and no extra commentary.
-2. Put ONLY the exact spoken words inside "text" (NEVER include speaker names or stage directions like "(angrily)").
-3. Put ONLY short situational emotion/pace in "style" (2–5 concise English words like "calm storytelling", "tense whisper", "playful chuckle"). NEVER put long character bios or age descriptions in "style" so each speaker's voice stays 100% consistent.
-4. Sparingly insert official English inline vocal tags inside "text" ONLY where natural: <short pause>, <long pause>, <sigh>, <laugh>, <chuckle>, <gasp>, <breath>, <whispers>, <cry>, <giggle>. Keep inline tags in English even for Khmer lines.
-5. Pick each speaker's "voice" ONLY from this exact Gemini 3.8 Studio Voice list:
+2. FIRST-PERSON NARRATOR RULE: If the story is narrated in first person ("ខ្ញុំ" / "I" / "Me") AND the narrator also speaks dialogue inside the story, use the SAME single speaker name "Narrator" for BOTH their narration and their dialogue lines. NEVER split the first-person protagonist into two separate speakers ("Narrator" + "Me"/"ខ្ញុំ").
+3. Put ONLY the exact spoken words inside "text" (NEVER include speaker names or stage directions like "(angrily)").
+4. Put ONLY short situational emotion/pace in "style" (2–5 concise English words like "calm storytelling", "tense whisper", "playful chuckle"). NEVER put long character bios or age descriptions in "style" so each speaker's voice stays 100% consistent.
+5. Sparingly insert official English inline vocal tags inside "text" ONLY where natural: <short pause>, <long pause>, <sigh>, <laugh>, <chuckle>, <gasp>, <breath>, <whispers>, <cry>, <giggle>. Keep inline tags in English even for Khmer lines.
+6. Use simple clean speaker names (avoid ambiguous romanizations like "th" for Khmer unaspirated "ត"/"ទ").
+7. Pick each speaker's "voice" ONLY from this exact Gemini 3.8 Studio Voice list:
 ${allowedVoicesList}
 ${vaultSummary ? `\nMY SAVED CHARACTER VOICE VAULT (use these voices if the same character appears):\n${vaultSummary}` : ''}
 
@@ -346,7 +376,7 @@ EXACT JSON FORMAT TO RETURN:
         {
           "speaker": "Narrator",
           "voice": "${narratorGender === 'female' ? 'Aoede' : 'Charon'}",
-          "style": "warm, clear storytelling voice at a steady pace",
+          "style": "calm, suspenseful storytelling",
           "text": "Exact spoken words here...",
           "pauseAfterMs": 350
         }
@@ -363,7 +393,7 @@ ${String(rawInput || '').trim()}
 }
 
 /**
- * Uses Gemini (starting with gemini-helium, falling back automatically to gemini-4-hydrogen
+ * Uses Gemini (starting with gemini-4-hydrogen, falling back automatically to gemini-3.8-flash
  * or gemini-3.5-flash-lite if needed) to split any raw story, screenplay, lesson, or workflow JSON
  * into clean scene-by-scene TTS lines with character casting, style directions, and vocal tags.
  */
@@ -371,6 +401,7 @@ export async function directScriptWithAI({
   apiKey,
   rawInput,
   contentMode = 'anime',
+  genres = [],
   languageMode = 'auto',
   quotaSaver = false,
   narratorGender = 'male',
@@ -378,6 +409,12 @@ export async function directScriptWithAI({
   voiceVault = {},
 }) {
   const modeObj = CONTENT_MODES.find((m) => m.id === contentMode) || CONTENT_MODES[0];
+  const genreLabels = (genres || [])
+    .map((id) => STORY_GENRES.find((g) => g.id === id)?.label)
+    .filter(Boolean);
+  const genreHint = buildGenreStyleHint(genres);
+  const defaultVoiceId = narratorGender === 'female' ? 'Aoede' : 'Charon';
+
   const allowedVoicesList = PREBUILT_VOICES.map(
     (v) => `${v.id} (${v.gender}, ${v.ageTag}, ${v.trait}: ${v.bestFor})`
   ).join('\n');
@@ -395,12 +432,13 @@ export async function directScriptWithAI({
           : 'Automatically preserve the EXACT language(s) of the input script (including Khmer, English, or bilingual). When a script switches between full English and Khmer sentences, prefer splitting them into consecutive separate lines so Khmer pronunciation stays crystal clear.';
 
   const pacingRule = quotaSaver
-    ? 'QUOTA SAVER (FREE-TIER EPISODE PACKER): Pack consecutive narration paragraphs spoken by the SAME speaker into only 3–4 larger blocks total for a 5–12 min script (~1,500–2,200 characters or ~2–3 minutes per block, using <short pause> / <long pause> inline tags for natural beats) to minimize total TTS API calls while keeping different speakers separate.'
+    ? 'QUOTA SAVER (FREE-TIER EPISODE PACKER): Keep consecutive narration paragraphs spoken by the SAME speaker grouped cleanly (fewer, longer coherent narration lines) so the episode takes minimal TTS requests, while separating only when a distinct character speaks.'
     : 'Break the input into clear scenes and bite-sized spoken lines (ideally 1–3 sentences per line so the creator can easily listen, edit, and re-roll individual lines).';
 
   const systemPrompt = `You are an expert Voice Director preparing a production-ready TTS script for Google Gemini 3.8 TTS.
 
 CONTENT MODE: ${modeObj.label}
+${genreLabels.length ? `STORY GENRES: ${genreLabels.join(' + ')} (blend moods: ${genreHint})` : ''}
 DIRECTION STYLE: ${modeObj.directorPrompt}
 PREFERRED NARRATOR VOICE: ${narratorGender} (${narratorAge}) — match character genders strictly using the male/female voice tags below.
 
@@ -409,11 +447,12 @@ ${languageRule}
 
 CRITICAL RULES FOR GEMINI 3.8 TTS:
 1. ${pacingRule}
-2. If the input is a JSON from an AI video/storytelling workflow, extract all spoken narration & dialogue accurately and ignore visual-only camera prompts unless needed to infer emotion/style.
-3. Put sustained tone, emotion, speed, and acting directions ONLY in "style" (always written in concise English).
-4. Put ONLY the exact words to be spoken in "text" (NEVER put speaker names or stage directions like "(angrily)" in "text").
-5. Sparingly add official English inline vocal tags inside "text" ONLY where emotionally authentic: <short pause>, <long pause>, <sigh>, <laugh>, <chuckle>, <gasp>, <breath>, <whispers>, <cry>, <giggle>. Even for Khmer scripts, keep inline tags in English angle brackets.
-6. Choose the best matching "suggestedVoice" for each character from this exact list:
+2. FIRST-PERSON NARRATOR RULE: If the story is narrated in first person ("ខ្ញុំ" / "I" / "Me") AND that narrator also speaks dialogue in the story, assign the EXACT SAME speaker name "Narrator" to both their narration and their dialogue. Never create duplicate speakers for the first-person protagonist.
+3. If the input is a JSON from an AI video/storytelling workflow, extract all spoken narration & dialogue accurately and ignore visual-only camera prompts unless needed to infer emotion/style.
+4. Put ONLY short situational emotion/pace in "style" (2–5 concise English words like "calm storytelling", "tense whisper"). Never put long character bios or age descriptions in "style".
+5. Put ONLY the exact words to be spoken in "text" (NEVER put speaker names or stage directions like "(angrily)" in "text").
+6. Sparingly add official English inline vocal tags inside "text" ONLY where emotionally authentic: <short pause>, <long pause>, <sigh>, <laugh>, <chuckle>, <gasp>, <breath>, <whispers>, <cry>, <giggle>. Even for Khmer scripts, keep inline tags in English angle brackets.
+7. Choose the best matching "suggestedVoice" for each character from this exact list:
 ${allowedVoicesList}
 ${vaultSummary ? `\nRECURRING CHARACTER VOICE VAULT (prefer these voices if the same character appears):\n${vaultSummary}` : ''}
 
@@ -425,18 +464,24 @@ Return ONLY valid JSON matching the schema: { projectTitle, detectedLanguage, ca
   let usedModel = '';
   let lastErr = null;
 
-  // Try stable v1 client first (recommended for Interactions API text models) across the fallback chain
   const aiV1 = createClient(apiKey, null);
 
   for (const model of DIRECTOR_MODELS) {
     try {
       let interaction;
+      const baseReq = {
+        model,
+        system_instruction: systemPrompt,
+        input: userPrompt,
+        store: false,
+        generation_config: {
+          thinking_level: 'low',
+        },
+      };
+
       try {
         interaction = await aiV1.interactions.create({
-          model,
-          system_instruction: systemPrompt,
-          input: userPrompt,
-          store: false,
+          ...baseReq,
           response_format: {
             type: 'text',
             mime_type: 'application/json',
@@ -445,20 +490,30 @@ Return ONLY valid JSON matching the schema: { projectTitle, detectedLanguage, ca
         });
       } catch (schemaErr) {
         const errStr = String(schemaErr?.message || schemaErr);
-        // If strict schema syntax is rejected (400), retry once with JSON MIME type only
-        if (errStr.includes('400') || errStr.toLowerCase().includes('schema') || errStr.includes('INVALID_ARGUMENT')) {
+        if (errStr.includes('API_KEY_INVALID') || errStr.includes('401') || isBillingOrPrepaymentError(errStr)) {
+          throw schemaErr;
+        }
+        // Stage 2: retry with JSON MIME type only (without strict schema)
+        try {
           interaction = await aiV1.interactions.create({
-            model,
-            system_instruction: systemPrompt,
-            input: userPrompt,
-            store: false,
+            ...baseReq,
             response_format: {
               type: 'text',
               mime_type: 'application/json',
             },
           });
-        } else {
-          throw schemaErr;
+        } catch (mimeErr) {
+          const mimeStr = String(mimeErr?.message || mimeErr);
+          if (mimeStr.includes('API_KEY_INVALID') || mimeStr.includes('401') || isBillingOrPrepaymentError(mimeStr)) {
+            throw mimeErr;
+          }
+          // Stage 3: plain text response (some models reject response_format or thinking_level on certain tiers)
+          interaction = await aiV1.interactions.create({
+            model,
+            system_instruction: systemPrompt,
+            input: `${userPrompt}\n\nRespond with ONLY valid raw JSON (no markdown explanation).`,
+            store: false,
+          });
         }
       }
 
@@ -472,7 +527,6 @@ Return ONLY valid JSON matching the schema: { projectTitle, detectedLanguage, ca
     } catch (err) {
       lastErr = err;
       const msg = String(err?.message || err);
-      // Invalid API key won't succeed on any model — stop immediately
       if (msg.includes('API_KEY_INVALID') || msg.includes('401')) {
         break;
       }
@@ -487,19 +541,21 @@ Return ONLY valid JSON matching the schema: { projectTitle, detectedLanguage, ca
   const validIds = new Set(PREBUILT_VOICES.map((v) => v.id));
 
   (parsed.cast || []).forEach((c) => {
-    const name = String(c.name || 'Narrator').trim() || 'Narrator';
+    const name = normalizeFirstPersonSpeaker(c.name);
     const vaultMatch = voiceVault[name.toLowerCase()];
     const chosenVoice = vaultMatch?.voice
       ? vaultMatch.voice
       : validIds.has(c.suggestedVoice)
         ? c.suggestedVoice
-        : 'Aoede';
+        : defaultVoiceId;
 
-    castMap[name] = {
-      name,
-      role: c.role || '',
-      voice: chosenVoice,
-    };
+    if (!castMap[name]) {
+      castMap[name] = {
+        name,
+        role: c.role || '',
+        voice: chosenVoice,
+      };
+    }
   });
 
   const scenes = (parsed.scenes || []).map((sc, idx) => ({
@@ -510,9 +566,9 @@ Return ONLY valid JSON matching the schema: { projectTitle, detectedLanguage, ca
     lines: (sc.lines || [])
       .filter((ln) => ln && String(ln.text || '').trim())
       .map((ln) => {
-        const spk = String(ln.speaker || 'Narrator').trim() || 'Narrator';
+        const spk = normalizeFirstPersonSpeaker(ln.speaker);
         if (!castMap[spk]) {
-          castMap[spk] = { name: spk, role: '', voice: 'Aoede' };
+          castMap[spk] = { name: spk, role: '', voice: defaultVoiceId };
         }
         return {
           id: makeId('ln'),
@@ -586,10 +642,11 @@ export async function synthesizeLine({
   voice = 'Kore',
   style = '',
   smartBilingualSplit = true,
+  pronunciationRules = '',
 }) {
   try {
     const ai = createClient(apiKey, 'v1beta');
-    const cleanText = String(text || '').trim();
+    const cleanText = applyPronunciationFixes(String(text || '').trim(), pronunciationRules);
     if (!cleanText) {
       throw new Error('Line text is empty.');
     }
@@ -656,12 +713,13 @@ export async function synthesizeDialogueTurns({
   turns = [],
   castMap = {},
   smartBilingualSplit = true,
+  pronunciationRules = '',
 }) {
   try {
     const cleanTurns = (turns || [])
       .map((t) => ({
         speaker: String(t.speaker || 'Narrator').trim() || 'Narrator',
-        text: String(t.text || '').trim(),
+        text: applyPronunciationFixes(String(t.text || '').trim(), pronunciationRules),
         style: String(t.style || '').trim(),
       }))
       .filter((t) => t.text.length > 0);
@@ -681,6 +739,7 @@ export async function synthesizeDialogueTurns({
         voice,
         style: cleanTurns[0].style,
         smartBilingualSplit,
+        pronunciationRules: '', // already applied above
       });
     }
 
@@ -764,6 +823,7 @@ export async function synthesizeDialogueTurns({
         voice,
         style: turn.style,
         smartBilingualSplit,
+        pronunciationRules: '', // already applied above
       });
       wavParts.push({
         blob: part.blob,

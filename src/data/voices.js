@@ -67,6 +67,99 @@ export const LANGUAGE_MODES = [
   { id: 'km-en', label: 'Khmer + English', labelKm: 'ខ្មែរ + អង់គ្លេស (Bilingual)' },
 ];
 
+export const STORY_GENRES = [
+  {
+    id: 'horror',
+    label: 'Horror',
+    labelKm: 'ភ័យរន្ធត់ (Horror)',
+    styleHint: 'eerie, suspenseful horror tone with hushed tension and chills',
+    keywords: ['ខ្មោច', 'ព្រឺក្បាល', 'ស្រមោលខ្មៅ', 'ភ័យ', 'គិរីរម្យ', 'ប្រកាច់', 'បន់ស្រន់', 'សំណែន', 'លង', 'horror', 'ghost', 'haunted', 'creepy', 'nightmare', 'scary', 'shadow'],
+  },
+  {
+    id: 'mystery',
+    label: 'Mystery',
+    labelKm: 'អាថ៌កំបាំង (Mystery)',
+    styleHint: 'intrigued, mysterious, investigative storytelling cadence',
+    keywords: ['អាថ៌កំបាំង', 'សង្ស័យ', 'ចម្លែក', 'ការពិត', 'ស៊ើប', 'អីអត់', 'mystery', 'secret', 'clue', 'strange', 'investigate', 'hidden'],
+  },
+  {
+    id: 'comedy',
+    label: 'Comedy',
+    labelKm: 'កំប្លែង (Comedy)',
+    styleHint: 'playful, lively comedic timing with light amusement',
+    keywords: ['កំប្លែង', 'សើច', 'លេងសើច', 'កូរ', 'ហាហា', 'comedy', 'funny', 'joke', 'hilarious', 'laugh', 'prank'],
+  },
+  {
+    id: 'romance',
+    label: 'Romance',
+    labelKm: 'ស្នេហា (Romance)',
+    styleHint: 'warm, tender, heartfelt romantic delivery',
+    keywords: ['ស្នេហា', 'ស្រឡាញ់', 'បង', 'អូន', 'សន្យា', 'កាដូ', 'នឹក', 'romance', 'love', 'heart', 'kiss', 'sweetheart', 'crush'],
+  },
+  {
+    id: 'sad',
+    label: 'Sad / Emotional',
+    labelKm: 'កម្សត់ (Sad)',
+    styleHint: 'soft, poignant, deeply emotional and bittersweet delivery',
+    keywords: ['កម្សត់', 'យំ', 'ទឹកភ្នែក', 'ឈឺចាប់', 'លាគ្នា', 'បាត់បង់', 'សោកសៅ', 'sad', 'cry', 'tears', 'heartbreak', 'goodbye', 'grief', 'tragic'],
+  },
+  {
+    id: 'action',
+    label: 'Action / Thriller',
+    labelKm: 'ប្រយុទ្ធ (Action)',
+    styleHint: 'urgent, dynamic, high-stakes action energy',
+    keywords: ['ប្រយុទ្ធ', 'រត់', 'វាយ', 'ដាវ', 'គ្រោះថ្នាក់', 'សងសឹក', 'action', 'fight', 'battle', 'chase', 'attack', 'explosion', 'thriller'],
+  },
+  {
+    id: 'documentary',
+    label: 'Documentary / Facts',
+    labelKm: 'ចំណេះដឹង (Facts)',
+    styleHint: 'clear, authoritative, engaging documentary narration',
+    keywords: ['ប្រវត្តិសាស្ត្រ', 'វិទ្យាសាស្ត្រ', 'ការពិត', 'មេរៀន', 'ចំណេះដឹង', 'ពិភពលោក', 'history', 'science', 'facts', 'explain', 'lesson', 'documentary'],
+  },
+  {
+    id: 'fantasy',
+    label: 'Fantasy / Sci-Fi',
+    labelKm: 'ស្រមើស្រមៃ (Fantasy)',
+    styleHint: 'cinematic, wondrous, imaginative storytelling voice',
+    keywords: ['វេទមន្ត', 'នាគ', 'ពិភពផ្សេង', 'អនាគត', 'fantasy', 'magic', 'dragon', 'kingdom', 'galaxy', 'sci-fi', 'portal'],
+  },
+  {
+    id: 'inspirational',
+    label: 'Motivational',
+    labelKm: 'លើកទឹកចិត្ត (Inspire)',
+    styleHint: 'uplifting, sincere, encouraging and inspiring tone',
+    keywords: ['លើកទឹកចិត្ត', 'ជោគជ័យ', 'ក្តីសុបិន', 'កុំបោះបង់', 'កម្លាំងចិត្ត', 'inspire', 'motivate', 'dream', 'success', 'never give up', 'hope'],
+  },
+];
+
+export function detectGenresFromScript(rawText) {
+  const text = String(rawText || '').toLowerCase();
+  if (text.trim().length < 25) return [];
+
+  const scored = STORY_GENRES.map((g) => {
+    let hits = 0;
+    for (const kw of g.keywords) {
+      if (text.includes(kw.toLowerCase())) {
+        hits += kw.length >= 4 ? 2 : 1;
+      }
+    }
+    return { id: g.id, hits };
+  })
+    .filter((s) => s.hits >= 2)
+    .sort((a, b) => b.hits - a.hits);
+
+  return scored.slice(0, 3).map((s) => s.id);
+}
+
+export function buildGenreStyleHint(genreIds = []) {
+  const list = (genreIds || [])
+    .map((id) => STORY_GENRES.find((g) => g.id === id))
+    .filter(Boolean);
+  if (!list.length) return '';
+  return list.map((g) => g.styleHint).join('; ');
+}
+
 export const AGE_CATEGORIES = [
   {
     id: 'kid',

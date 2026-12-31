@@ -342,9 +342,84 @@ export function downloadBlob(blob, filename) {
 }
 
 /**
+ * Saves a Blob with folder-choice support:
+ * - On desktop Chrome/Edge (`mode === 'picker'`): opens native Save As folder picker (`showSaveFilePicker`)
+ * - On mobile Android/iOS (`mode === 'picker'`): opens native Share / Save-to-Files / CapCut sheet (`navigator.share`)
+ * - Fallback or `mode === 'instant'`: standard browser download to Downloads folder
+ */
+export async function saveOrShareBlob(blob, filename, { mode = 'picker' } = {}) {
+  const safeName = String(filename || 'story_audio.mp3');
+
+  if (mode === 'picker') {
+    // 1. Desktop File System Access API ("Save As" folder picker)
+    if (typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function') {
+      try {
+        const ext = safeName.includes('.') ? `.${safeName.split('.').pop().toLowerCase()}` : '';
+        const mime = blob.type || 'application/octet-stream';
+        const types = ext
+          ? [
+              {
+                description: `${ext.toUpperCase().slice(1)} file`,
+                accept: { [mime]: [ext] },
+              },
+            ]
+          : undefined;
+        const handle = await window.showSaveFilePicker({
+          suggestedName: safeName,
+          ...(types ? { types } : {}),
+        });
+        const writable = await handle.createWritable();
+        await writable.write(blob);
+        await writable.close();
+        return { method: 'picker', filename: handle.name || safeName };
+      } catch (err) {
+        if (err?.name === 'AbortError') {
+          return { method: 'cancelled', filename: safeName };
+        }
+        // Fall through to share/download if picker is unavailable in context
+      }
+    }
+
+    // 2. Mobile Web Share Level 2 (lets user pick Save to Files/Folder or send directly to CapCut!)
+    if (
+      typeof navigator !== 'undefined' &&
+      typeof navigator.share === 'function' &&
+      typeof File !== 'undefined'
+    ) {
+      try {
+        const file = new File([blob], safeName, {
+          type: blob.type || 'application/octet-stream',
+        });
+        if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+          await navigator.share({
+            files: [file],
+            title: safeName,
+          });
+          return { method: 'share', filename: safeName };
+        }
+      } catch (err) {
+        if (err?.name === 'AbortError') {
+          return { method: 'cancelled', filename: safeName };
+        }
+        // Fall through to instant download
+      }
+    }
+  }
+
+  downloadBlob(blob, safeName);
+  return { method: 'download', filename: safeName };
+}
+
+/**
  * Exports all generated lines as MP3 (default) or WAV inside a tidy ZIP along with SRT subtitles.
  */
-export async function exportLinesAsZip(projectTitle, items, srtContent = null, format = 'mp3') {
+export async function exportLinesAsZip(
+  projectTitle,
+  items,
+  srtContent = null,
+  format = 'mp3',
+  downloadMode = 'picker'
+) {
   const zip = new JSZip();
   const folderName = sanitizeFilename(projectTitle || 'Story_Voice_Studio');
   const folder = zip.folder(folderName);
@@ -363,5 +438,5 @@ export async function exportLinesAsZip(projectTitle, items, srtContent = null, f
   }
 
   const zipBlob = await zip.generateAsync({ type: 'blob' });
-  downloadBlob(zipBlob, `${folderName}_${ext}_pack.zip`);
+  return saveOrShareBlob(zipBlob, `${folderName}_${ext}_pack.zip`, { mode: downloadMode });
 }

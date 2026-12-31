@@ -48,11 +48,12 @@ import {
   mergeWavSegments,
   wavBlobToMp3Blob,
   generateSrtContent,
-  downloadBlob,
+  saveOrShareBlob,
   exportLinesAsZip,
   sanitizeFilename,
   getWavDurationSec,
 } from './services/wavUtils';
+import { detectGenresFromScript } from './data/voices';
 import {
   connectGoogleDrive,
   uploadFileToDrive,
@@ -66,6 +67,7 @@ function createEmptyProject(title = 'Untitled Story') {
     id: makeId('proj'),
     title,
     contentMode: 'anime',
+    genres: [],
     languageMode: 'auto',
     rawScript: '',
     cast: {},
@@ -126,6 +128,7 @@ export default function App() {
   const activeAudioUrlRef = useRef(null);
   const stopBatchRef = useRef(false);
   const toastTimerRef = useRef(null);
+  const recentTtsTimestampsRef = useRef([]);
 
   const activeProject = useMemo(() => {
     return projects.find((p) => p.id === activeProjectId) || projects[0];
@@ -312,12 +315,50 @@ export default function App() {
     }
   };
 
+  const saveFileWithFeedback = async (blob, filename, extraNote = '') => {
+    const res = await saveOrShareBlob(blob, filename, {
+      mode: settings.downloadMode || 'picker',
+    });
+    if (res.method === 'cancelled') return res;
+    if (res.method === 'picker' || res.method === 'share') {
+      showToast(
+        settings.uiLang === 'km'
+          ? `រក្សាទុក / Share "${res.filename}" រួចរាល់!${extraNote ? ` ${extraNote}` : ''}`
+          : `Saved / shared "${res.filename}"!${extraNote ? ` ${extraNote}` : ''}`,
+        'success'
+      );
+    } else {
+      showToast(
+        settings.uiLang === 'km'
+          ? `ទាញយក "${res.filename}" ចូល Downloads រួចរាល់!${extraNote ? ` ${extraNote}` : ''}`
+          : `Downloaded "${res.filename}" to Downloads!${extraNote ? ` ${extraNote}` : ''}`,
+        'success'
+      );
+    }
+    return res;
+  };
+
   // --- Import Handlers ---
+
+  const handleChangeRawScript = (val) => {
+    const nextText = String(val || '');
+    const currentGenres = activeProject.genres || [];
+    const shouldAutoDetect =
+      currentGenres.length === 0 &&
+      nextText.trim().length >= 80 &&
+      Math.abs(nextText.length - (activeProject.rawScript || '').length) >= 60;
+    const autoGenres = shouldAutoDetect ? detectGenresFromScript(nextText) : [];
+    updateActiveProject({
+      rawScript: nextText,
+      ...(autoGenres.length > 0 ? { genres: autoGenres } : {}),
+    });
+  };
 
   const handleCopyPromptForGeminiPro = async (openGeminiTab = true) => {
     const promptText = buildGeminiProDirectorPrompt({
       rawInput: activeProject.rawScript,
       contentMode: activeProject.contentMode,
+      genres: activeProject.genres || [],
       languageMode: activeProject.languageMode,
       quotaSaver: Boolean(settings.quotaSaver),
       narratorGender: settings.preferredNarratorGender || 'male',
@@ -333,7 +374,6 @@ export default function App() {
         'success'
       );
     } catch {
-      // Fallback textarea copy if clipboard API is restricted
       const ta = document.createElement('textarea');
       ta.value = promptText;
       document.body.appendChild(ta);
@@ -376,7 +416,6 @@ export default function App() {
         );
       }
     } catch {
-      // Some mobile browsers block direct clipboard read without paste gesture
       const ta = document.getElementById('script-textarea');
       if (ta) {
         ta.focus();
@@ -410,6 +449,7 @@ export default function App() {
         apiKey: settings.apiKey,
         rawInput: activeProject.rawScript,
         contentMode: activeProject.contentMode,
+        genres: activeProject.genres || [],
         languageMode: activeProject.languageMode,
         quotaSaver: Boolean(settings.quotaSaver),
         narratorGender: settings.preferredNarratorGender || 'male',
@@ -460,6 +500,9 @@ export default function App() {
     updateActiveProject({
       title: extracted.projectTitle || activeProject.title,
       contentMode: extracted.contentMode || activeProject.contentMode,
+      ...(Array.isArray(parsedJson?.genres) && parsedJson.genres.length > 0
+        ? { genres: parsedJson.genres }
+        : {}),
       cast: extracted.cast,
       scenes: finalScenes,
     });
@@ -484,14 +527,16 @@ export default function App() {
       return;
     }
     const fallbackTitle = String(fileName || '').replace(/\.docx$/i, '').replace(/[_-]+/g, ' ').trim();
+    const detectedGenres = detectGenresFromScript(text);
     updateActiveProject({
       rawScript: text,
       ...(detectedTitle || fallbackTitle ? { title: detectedTitle || fallbackTitle } : {}),
+      ...(detectedGenres.length > 0 ? { genres: detectedGenres } : {}),
     });
     showToast(
       settings.uiLang === 'km'
-        ? `អានឯកសារ .docx ជោគជ័យ (${paragraphCount} កថាខណ្ឌ)! ចុច "បំបែករហ័ស" ឬ "Copy & បើក Gemini" ដើម្បីចូល Studio។`
-        : `Loaded .docx (${paragraphCount} paragraphs)! Tap Quick Split or Copy & Open Gemini to move to Studio.`,
+        ? `អានឯកសារ .docx ជោគជ័យ (${paragraphCount} កថាខណ្ឌ)! ចុច "បំបែករហ័ស" ឬ "Copy → Gemini" ដើម្បីចូល Studio។`
+        : `Loaded .docx (${paragraphCount} paragraphs)! Tap Quick Split or Copy → Gemini to move to Studio.`,
       'success'
     );
   };
@@ -500,6 +545,7 @@ export default function App() {
     const extracted = quickSplitRawScript(activeProject.rawScript, voiceVault, {
       quotaSaver: Boolean(settings.quotaSaver),
       contentMode: activeProject.contentMode || 'drama',
+      genres: activeProject.genres || [],
       narratorGender: settings.preferredNarratorGender || 'male',
       narratorAge: settings.preferredNarratorAge || 'adult',
     });
@@ -550,6 +596,12 @@ export default function App() {
 
     setGeneratingLineIds((prev) => new Set(prev).add(line.id));
     try {
+      const nowTs = Date.now();
+      recentTtsTimestampsRef.current = [
+        ...recentTtsTimestampsRef.current.filter((ts) => nowTs - ts < 62_000),
+        nowTs,
+      ];
+
       let synthResult;
       if (isMulti) {
         const parsedTurns = parseMultiSpeakerBlockText(
@@ -564,6 +616,7 @@ export default function App() {
           turns: parsedTurns,
           castMap: activeProject.cast || {},
           smartBilingualSplit: settings.smartBilingualSplit !== false,
+          pronunciationRules: settings.pronunciationRules || '',
         });
       } else {
         synthResult = await synthesizeLine({
@@ -573,6 +626,7 @@ export default function App() {
           voice: voiceId,
           style: line.style,
           smartBilingualSplit: settings.smartBilingualSplit !== false,
+          pronunciationRules: settings.pronunciationRules || '',
         });
       }
 
@@ -667,10 +721,29 @@ export default function App() {
     setBatchProgress({ done: 0, total: queue.length, statusText: '' });
 
     let succeeded = 0;
-    const backoffSeconds = [20, 35, 50];
+    const backoffSeconds = [25, 45, 65];
 
     for (let i = 0; i < queue.length; i++) {
       if (stopBatchRef.current) break;
+
+      // Smart 3-RPM sliding-window pacing: only waits if 3 calls already happened in the last 62s
+      const now = Date.now();
+      recentTtsTimestampsRef.current = recentTtsTimestampsRef.current.filter((ts) => now - ts < 62_000);
+      if (recentTtsTimestampsRef.current.length >= 3) {
+        const oldest = recentTtsTimestampsRef.current[0];
+        const waitSec = Math.max(2, Math.ceil((62_000 - (now - oldest)) / 1000));
+        const keptGoing = await sleepWithCancel(waitSec, (secLeft) => {
+          setBatchProgress({
+            done: i,
+            total: queue.length,
+            statusText:
+              settings.uiLang === 'km'
+                ? `រក្សាល្បឿនសុវត្ថិភាព Free Tier (3 Req/នាទី) — បន្តក្នុង ${secLeft} វិនាទី...`
+                : `Smart 3-RPM Free Tier pacing — resuming in ${secLeft}s...`,
+          });
+        });
+        if (!keptGoing) break;
+      }
 
       let result = null;
       for (let attempt = 0; attempt <= backoffSeconds.length; attempt++) {
@@ -708,9 +781,9 @@ export default function App() {
 
       setBatchProgress({ done: i + 1, total: queue.length, statusText: '' });
 
-      // Smooth 5-second pacing between lines to stay safely under 10 RPM with zero 429 errors
+      // Short 2s breathing room if under 3-RPM window (long blocks naturally stay under 3 RPM!)
       if (i < queue.length - 1 && !stopBatchRef.current && result?.ok) {
-        await sleepWithCancel(5);
+        await sleepWithCancel(2);
       }
     }
 
@@ -747,7 +820,7 @@ export default function App() {
     const sPad = String(sceneNumber).padStart(2, '0');
     const lPad = String(lineNumber).padStart(2, '0');
     const spk = sanitizeFilename(line.speaker);
-    downloadBlob(outBlob, `S${sPad}_L${lPad}_${spk}.${fmt}`);
+    await saveFileWithFeedback(outBlob, `S${sPad}_L${lPad}_${spk}.${fmt}`);
   };
 
   const handleUpdateLine = (sceneId, lineId, patch) => {
@@ -902,6 +975,68 @@ export default function App() {
     }));
   };
 
+  const handleMergeSpeaker = async (fromName, toName) => {
+    if (!fromName || !toName || fromName === toName) return;
+
+    const remappedScenes = (activeProject.scenes || []).map((sc) => {
+      const nextLines = [];
+      for (const ln of sc.lines || []) {
+        if (ln.isMultiSpeaker && Array.isArray(ln.speakers)) {
+          const turns = parseMultiSpeakerBlockText(
+            ln.text,
+            ln.speakers,
+            ln.turns || [],
+            ln.style
+          ).map((turn) => ({
+            ...turn,
+            speaker: turn.speaker === fromName ? toName : turn.speaker,
+          }));
+          for (const turn of turns) {
+            nextLines.push({
+              id: makeId('ln'),
+              speaker: turn.speaker,
+              text: turn.text,
+              style: turn.style || ln.style || '',
+              pauseAfterMs: 350,
+              takeCount: 0,
+              durationSec: 0,
+              hasAudio: false,
+            });
+          }
+        } else {
+          nextLines.push({
+            ...ln,
+            speaker: ln.speaker === fromName ? toName : ln.speaker,
+            hasAudio: false,
+            durationSec: 0,
+          });
+        }
+      }
+      return { ...sc, lines: nextLines };
+    });
+
+    const finalScenes = settings.quotaSaver
+      ? packScenesIntoEpisodeBlocks(remappedScenes)
+      : remappedScenes;
+
+    const nextCast = { ...(activeProject.cast || {}) };
+    delete nextCast[fromName];
+
+    await deleteProjectAudios(activeProject.id);
+    updateActiveProject({
+      cast: nextCast,
+      scenes: finalScenes,
+    });
+
+    const totalBlocks = finalScenes.reduce((acc, s) => acc + s.lines.length, 0);
+    showToast(
+      settings.uiLang === 'km'
+        ? `រួមតួ "${fromName}" → "${toName}" ជោគជ័យ! (${totalBlocks} ប្លុក)`
+        : `Merged "${fromName}" → "${toName}" (${totalBlocks} blocks)!`,
+      'success'
+    );
+  };
+
   const handleTestVoice = async (voiceId, speakerName) => {
     if (!settings.apiKey.trim()) {
       setShowSettings(true);
@@ -920,6 +1055,7 @@ export default function App() {
         voice: voiceId,
         style: 'warm, clear, natural voice test',
         smartBilingualSplit: settings.smartBilingualSplit !== false,
+        pronunciationRules: settings.pronunciationRules || '',
       });
       playBlob(blob, {});
     } catch (err) {
@@ -1116,18 +1252,22 @@ export default function App() {
       const res = await buildMasterAudio(settings.audioFormat || 'mp3');
       if (!res) return;
       const filename = `${sanitizeFilename(activeProject.title)}_master.${res.format}`;
-      downloadBlob(res.blob, filename);
-      showToast(
-        settings.uiLang === 'km'
-          ? `ផ្គុំ និងទាញយក ${filename} រួចរាល់! (រក្សាទុកក្នុងប្រវត្តិផងដែរ)`
-          : `Combined & downloaded ${filename} (also saved in History)!`,
-        'success'
+      await saveFileWithFeedback(
+        res.blob,
+        filename,
+        settings.uiLang === 'km' ? '(រក្សាទុកក្នុងប្រវត្តិផងដែរ)' : '(also saved in History)'
       );
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
       setQuickMerging(false);
     }
+  };
+
+  const handleDownloadMasterBlob = async (blob, format = 'mp3') => {
+    if (!blob) return;
+    const filename = `${sanitizeFilename(activeProject.title)}_master.${format}`;
+    await saveFileWithFeedback(blob, filename);
   };
 
   const handleExportZip = async ({ stripTags, includeSpeaker, format }) => {
@@ -1138,8 +1278,21 @@ export default function App() {
         return;
       }
       const srt = generateSrtContent(items, { stripTags, includeSpeaker });
-      await exportLinesAsZip(activeProject.title, items, srt, format || 'mp3');
-      showToast(`ZIP (${(format || 'mp3').toUpperCase()}) pack downloaded!`, 'success');
+      const res = await exportLinesAsZip(
+        activeProject.title,
+        items,
+        srt,
+        format || 'mp3',
+        settings.downloadMode || 'picker'
+      );
+      if (res?.method !== 'cancelled') {
+        showToast(
+          settings.uiLang === 'km'
+            ? `រក្សាទុក ZIP (${(format || 'mp3').toUpperCase()}) រួចរាល់!`
+            : `ZIP (${(format || 'mp3').toUpperCase()}) pack saved!`,
+          'success'
+        );
+      }
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -1153,21 +1306,20 @@ export default function App() {
     }
     const srt = generateSrtContent(items, srtOpts);
     const blob = new Blob([srt], { type: 'text/plain;charset=utf-8' });
-    downloadBlob(blob, `${sanitizeFilename(activeProject.title)}.srt`);
-    showToast('SRT subtitles downloaded!', 'success');
+    await saveFileWithFeedback(blob, `${sanitizeFilename(activeProject.title)}.srt`);
   };
 
-  const handleExportProjectJson = () => {
+  const handleExportProjectJson = async () => {
     const payload = {
       projectTitle: activeProject.title,
       contentMode: activeProject.contentMode,
+      genres: activeProject.genres || [],
       languageMode: activeProject.languageMode,
       cast: activeProject.cast,
       scenes: activeProject.scenes,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    downloadBlob(blob, `${sanitizeFilename(activeProject.title)}.json`);
-    showToast('Project backup saved!', 'success');
+    await saveFileWithFeedback(blob, `${sanitizeFilename(activeProject.title)}.json`);
   };
 
   const handleBackupEpisodeToDrive = async ({ stripTags, includeSpeaker, format }) => {
@@ -1211,6 +1363,7 @@ export default function App() {
       const projPayload = {
         projectTitle,
         contentMode,
+        genres: activeProject.genres || [],
         languageMode: activeProject.languageMode,
         cast: activeProject.cast,
         scenes: activeProject.scenes,
@@ -1282,7 +1435,7 @@ export default function App() {
     const base = sanitizeFilename(
       item.kind === 'master' ? `${item.projectTitle}_master` : `${item.projectTitle}_${item.speaker}`
     );
-    downloadBlob(blob, `${base}.${fmt}`);
+    await saveFileWithFeedback(blob, `${base}.${fmt}`);
   };
 
   const handleUploadHistoryToDrive = async (item) => {
@@ -1361,7 +1514,7 @@ export default function App() {
     if (!session) return;
     try {
       const blob = await downloadDriveFileBlob(session.accessToken, file.id);
-      downloadBlob(blob, file.name || 'drive_audio.mp3');
+      await saveFileWithFeedback(blob, file.name || 'drive_audio.mp3');
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -1378,6 +1531,7 @@ export default function App() {
       const restored = {
         ...createEmptyProject(extracted.projectTitle || file.name.replace(/\.json$/i, '')),
         contentMode: extracted.contentMode || 'anime',
+        genres: Array.isArray(parsed?.genres) ? parsed.genres : [],
         cast: extracted.cast,
         scenes: extracted.scenes,
       };
@@ -1460,10 +1614,12 @@ export default function App() {
           <ImportTab
             lang={settings.uiLang}
             rawScript={activeProject.rawScript || ''}
-            onChangeRawScript={(val) => updateActiveProject({ rawScript: val })}
+            onChangeRawScript={handleChangeRawScript}
             onDocxUploaded={handleDocxUploaded}
             contentMode={activeProject.contentMode || 'anime'}
             onChangeContentMode={(val) => updateActiveProject({ contentMode: val })}
+            genres={activeProject.genres || []}
+            onChangeGenres={(val) => updateActiveProject({ genres: val })}
             languageMode={activeProject.languageMode || 'auto'}
             onChangeLanguageMode={(val) => updateActiveProject({ languageMode: val })}
             ttsModel={settings.defaultModel}
@@ -1532,6 +1688,7 @@ export default function App() {
             designingVoice={designingVoice}
             onUpdateSpeakerVoice={handleUpdateSpeakerVoice}
             onAddSpeaker={handleAddSpeaker}
+            onMergeSpeaker={handleMergeSpeaker}
             onTestVoice={handleTestVoice}
             onSaveToVault={handleSaveToVault}
             onRemoveFromVault={handleRemoveFromVault}
@@ -1574,6 +1731,7 @@ export default function App() {
             driveConnected={Boolean(driveSession?.accessToken)}
             onUpdateSettings={updateSettings}
             onBuildMasterAudio={buildMasterAudio}
+            onDownloadMasterBlob={handleDownloadMasterBlob}
             onExportZip={handleExportZip}
             onExportSrt={handleExportSrt}
             onExportProjectJson={handleExportProjectJson}

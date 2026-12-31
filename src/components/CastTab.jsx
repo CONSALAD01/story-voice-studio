@@ -11,6 +11,7 @@ import {
   Wand2,
   ChevronDown,
   ChevronUp,
+  GitMerge,
 } from 'lucide-react';
 import {
   PREBUILT_VOICES,
@@ -30,6 +31,7 @@ export default function CastTab({
   designingVoice,
   onUpdateSpeakerVoice,
   onAddSpeaker,
+  onMergeSpeaker,
   onTestVoice,
   onSaveToVault,
   onRemoveFromVault,
@@ -470,6 +472,48 @@ export default function CastTab({
                     </button>
                   )}
               </div>
+
+              {/* 1-Tap Merge Duplicate / First-Person Speaker */}
+              {onMergeSpeaker && castEntries.length >= 2 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    marginTop: 8,
+                    paddingTop: 8,
+                    borderTop: '1px dashed var(--border-hairline)',
+                  }}
+                >
+                  <GitMerge size={13} color="var(--ink-muted)" style={{ flexShrink: 0 }} />
+                  <span style={{ fontSize: 12, color: 'var(--ink-secondary)', whiteSpace: 'nowrap' }}>
+                    {lang === 'km' ? 'រួមតួនេះចូលទៅ៖' : 'Merge into:'}
+                  </span>
+                  <select
+                    className="select"
+                    style={{ fontSize: 12, padding: '4px 8px', height: 30 }}
+                    defaultValue=""
+                    onChange={(e) => {
+                      const target = e.target.value;
+                      if (target) {
+                        onMergeSpeaker(speaker.name, target);
+                        e.target.value = '';
+                      }
+                    }}
+                  >
+                    <option value="">
+                      {lang === 'km' ? '— ជ្រើសតួអង្គដើម្បីរួមបញ្ចូលគ្នា —' : '— Pick speaker to merge into —'}
+                    </option>
+                    {castEntries
+                      .filter((other) => other.name !== speaker.name)
+                      .map((other) => (
+                        <option key={other.name} value={other.name}>
+                          {other.name} ({formatVoiceShortBadge(other.voice, customStudioVoices)})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
             </div>
           );
         })

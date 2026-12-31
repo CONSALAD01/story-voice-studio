@@ -14,6 +14,8 @@ import {
   Loader2,
   ExternalLink,
   Folder,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import { formatBytes } from '../services/wavUtils';
 import { formatStorageQuota, formatDriveFolderPath } from '../services/googleDrive';
@@ -31,6 +33,14 @@ function formatRelativeDate(ts) {
   } catch {
     return '';
   }
+}
+
+function formatTotalDuration(totalSec) {
+  const sec = Math.max(0, Math.round(totalSec || 0));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}m ${s}s`;
 }
 
 export default function HistoryTab({
@@ -60,6 +70,7 @@ export default function HistoryTab({
   const [filterType, setFilterType] = useState('all');
   const [driveFilter, setDriveFilter] = useState('all');
   const [query, setQuery] = useState('');
+  const [expandedFolders, setExpandedFolders] = useState({});
 
   const filteredLocal = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -74,6 +85,42 @@ export default function HistoryTab({
       );
     });
   }, [historyItems, filterType, query]);
+
+  const localProjectFolders = useMemo(() => {
+    const map = new Map();
+    for (const item of filteredLocal) {
+      const key = item.projectId || `title::${item.projectTitle || 'Untitled'}`;
+      if (!map.has(key)) {
+        map.set(key, {
+          key,
+          projectId: item.projectId || null,
+          projectTitle: item.projectTitle || (lang === 'km' ? 'គម្រោងគ្មានឈ្មោះ' : 'Untitled Story'),
+          contentMode: item.contentMode || '',
+          latestAt: item.createdAt || 0,
+          masterCount: 0,
+          lineCount: 0,
+          totalDurationSec: 0,
+          items: [],
+        });
+      }
+      const group = map.get(key);
+      group.items.push(item);
+      if (item.kind === 'master') group.masterCount += 1;
+      else group.lineCount += 1;
+      group.totalDurationSec += Number(item.durationSec) || 0;
+      if ((item.createdAt || 0) > group.latestAt) {
+        group.latestAt = item.createdAt || 0;
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.latestAt - a.latestAt);
+  }, [filteredLocal, lang]);
+
+  const toggleFolder = (key) => {
+    setExpandedFolders((prev) => ({
+      ...prev,
+      [key]: !prev[key],
+    }));
+  };
 
   const groupedDrive = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -200,7 +247,7 @@ export default function HistoryTab({
             )}
           </div>
 
-          {filteredLocal.length === 0 ? (
+          {localProjectFolders.length === 0 ? (
             <div className="empty-state">
               <Clock size={34} color="var(--ink-muted)" />
               <h3>
@@ -208,134 +255,214 @@ export default function HistoryTab({
               </h3>
               <p>
                 {lang === 'km'
-                  ? 'រាល់ពេលអ្នកបង្កើតសំឡេង ឬផ្គុំ MP3 រួម វានឹងរក្សាទុកក្នុងប្រវត្តិនេះដោយស្វ័យប្រវត្តិ។'
-                  : 'Every line take or combined Master MP3 you create is automatically logged here so you can replay or re-download anytime.'}
+                  ? 'រាល់ពេលអ្នកបង្កើតសំឡេង ឬផ្គុំ MP3 រួម វានឹងរៀបចូលជា Folder តាមគម្រោងដោយស្វ័យប្រវត្តិ។'
+                  : 'Every line take or combined Master MP3 is automatically grouped into neat Project Folders here.'}
               </p>
             </div>
           ) : (
-            filteredLocal.map((item) => {
-              const isPlaying = playingHistoryId === item.id;
-              const isUploading = uploadingHistoryId === item.id;
+            localProjectFolders.map((folder, folderIdx) => {
+              const isOpen =
+                query.trim().length > 0 ||
+                (expandedFolders[folder.key] !== undefined
+                  ? expandedFolders[folder.key]
+                  : folderIdx === 0 && localProjectFolders.length === 1);
 
               return (
-                <article
-                  key={item.id}
-                  className={`line-card ${item.kind === 'master' ? 'is-voiced' : ''} ${isPlaying ? 'is-playing' : ''}`}
-                >
-                  <div className="line-top">
-                    <div className="line-speaker-row">
-                      <span
-                        className="scene-badge"
-                        style={{
-                          background: item.kind === 'master' ? 'var(--sage)' : 'var(--ink-primary)',
-                        }}
-                      >
-                        {item.kind === 'master'
-                          ? `MASTER ${(item.format || 'MP3').toUpperCase()}`
-                          : item.speaker || 'Line'}
-                      </span>
-                      <strong style={{ fontSize: 14 }}>{item.projectTitle}</strong>
-                    </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      {item.durationSec > 0 && (
-                        <span className="duration-badge">{item.durationSec.toFixed(1)}s</span>
-                      )}
-                      {item.sizeBytes > 0 && (
-                        <span className="take-badge">{formatBytes(item.sizeBytes)}</span>
-                      )}
-                    </div>
-                  </div>
-
-                  {item.text && (
-                    <div
-                      style={{
-                        fontSize: 13.5,
-                        color: 'var(--ink-secondary)',
-                        marginBottom: 8,
-                        display: '-webkit-box',
-                        WebkitLineClamp: 2,
-                        WebkitBoxOrient: 'vertical',
-                        overflow: 'hidden',
-                      }}
-                    >
-                      {item.text}
-                    </div>
-                  )}
-
+                <div key={folder.key} className="folder-card" data-project-folder={folder.projectTitle}>
                   <div
-                    style={{
-                      fontSize: 12,
-                      color: 'var(--ink-muted)',
-                      marginBottom: 9,
-                      display: 'flex',
-                      gap: 10,
-                      flexWrap: 'wrap',
+                    className="folder-head"
+                    role="button"
+                    tabIndex={0}
+                    aria-expanded={isOpen}
+                    onClick={() => toggleFolder(folder.key)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        toggleFolder(folder.key);
+                      }
                     }}
                   >
-                    <span>{formatRelativeDate(item.createdAt)}</span>
-                    {item.voice && <span>Voice: {item.voice}</span>}
-                    {item.driveUploaded && (
-                      <span style={{ color: 'var(--sage)', fontWeight: 600 }}>
-                        ✓ Drive: {formatDriveFolderPath(item.contentMode, item.projectTitle, item.kind === 'line')}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="line-controls-row" style={{ marginTop: 0 }}>
-                    <div className="line-audio-actions">
-                      <button
-                        type="button"
-                        className={`btn btn-sm ${isPlaying ? 'btn-primary' : 'btn-sage'}`}
-                        onClick={() => onPlayHistoryItem(item)}
-                      >
-                        {isPlaying ? <Square size={13} /> : <Play size={13} />}
-                        <span>{isPlaying ? t(lang, 'pause') : t(lang, 'play')}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-secondary"
-                        onClick={() => onDownloadHistoryItem(item)}
-                      >
-                        <Download size={13} />
-                        <span>.{(item.format || 'mp3').toLowerCase()}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        className="btn btn-sm btn-subtle"
-                        disabled={isUploading}
-                        onClick={() => onUploadHistoryToDrive(item)}
-                        title="Back up into its Category / Project folder on your 5 TB Google Drive"
-                      >
-                        {isUploading ? <Loader2 size={13} className="spin" /> : <CloudUpload size={13} />}
-                        <span>{t(lang, 'saveToDrive')}</span>
-                      </button>
+                    <div className="folder-head-main">
+                      <div className="folder-icon-wrap">
+                        <Folder size={18} />
+                      </div>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div className="folder-title">{folder.projectTitle}</div>
+                        <div className="folder-meta">
+                          <span>
+                            <strong>{folder.items.length}</strong>{' '}
+                            {lang === 'km' ? 'ឯកសារ' : folder.items.length === 1 ? 'file' : 'files'}
+                          </span>
+                          {folder.masterCount > 0 && (
+                            <span style={{ color: 'var(--sage)', fontWeight: 700 }}>
+                              · {folder.masterCount} Master
+                            </span>
+                          )}
+                          {folder.lineCount > 0 && (
+                            <span>
+                              · {folder.lineCount} {lang === 'km' ? 'ឃ្លីប' : 'clips'}
+                            </span>
+                          )}
+                          {folder.totalDurationSec > 0 && (
+                            <span>· {formatTotalDuration(folder.totalDurationSec)}</span>
+                          )}
+                          <span>· {formatRelativeDate(folder.latestAt)}</span>
+                        </div>
+                      </div>
                     </div>
 
-                    <div className="line-edit-actions">
-                      {item.projectId && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                      {folder.projectId && (
                         <button
                           type="button"
                           className="icon-btn"
-                          title="Open project in Studio"
-                          onClick={() => onOpenProject(item.projectId)}
+                          title={lang === 'km' ? 'បើកគម្រោងក្នុង Studio' : 'Open project in Studio'}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenProject(folder.projectId);
+                          }}
                         >
-                          <FolderOpen size={14} />
+                          <FolderOpen size={15} />
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className="icon-btn btn-danger-ghost"
-                        title="Remove from local history"
-                        onClick={() => onDeleteHistoryItem(item.id)}
-                      >
-                        <Trash2 size={14} />
-                      </button>
+                      {isOpen ? (
+                        <ChevronDown size={18} color="var(--ink-secondary)" />
+                      ) : (
+                        <ChevronRight size={18} color="var(--ink-secondary)" />
+                      )}
                     </div>
                   </div>
-                </article>
+
+                  {isOpen && (
+                    <div className="folder-body">
+                      {folder.items.map((item) => {
+                        const isPlaying = playingHistoryId === item.id;
+                        const isUploading = uploadingHistoryId === item.id;
+
+                        return (
+                          <article
+                            key={item.id}
+                            className={`line-card ${item.kind === 'master' ? 'is-voiced' : ''} ${isPlaying ? 'is-playing' : ''}`}
+                            style={{ marginTop: 8, marginBottom: 0 }}
+                          >
+                            <div className="line-top">
+                              <div className="line-speaker-row">
+                                <span
+                                  className="scene-badge"
+                                  style={{
+                                    background:
+                                      item.kind === 'master' ? 'var(--sage)' : 'var(--ink-primary)',
+                                  }}
+                                >
+                                  {item.kind === 'master'
+                                    ? `MASTER ${(item.format || 'MP3').toUpperCase()}`
+                                    : item.speaker || 'Line'}
+                                </span>
+                                {item.voice && (
+                                  <span className="voice-mini-tag">{item.voice}</span>
+                                )}
+                              </div>
+
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                {item.durationSec > 0 && (
+                                  <span className="duration-badge">{item.durationSec.toFixed(1)}s</span>
+                                )}
+                                {item.sizeBytes > 0 && (
+                                  <span className="take-badge">{formatBytes(item.sizeBytes)}</span>
+                                )}
+                              </div>
+                            </div>
+
+                            {item.text && (
+                              <div
+                                style={{
+                                  fontSize: 13,
+                                  color: 'var(--ink-secondary)',
+                                  marginBottom: 7,
+                                  display: '-webkit-box',
+                                  WebkitLineClamp: 2,
+                                  WebkitBoxOrient: 'vertical',
+                                  overflow: 'hidden',
+                                }}
+                              >
+                                {item.text}
+                              </div>
+                            )}
+
+                            <div
+                              style={{
+                                fontSize: 11.5,
+                                color: 'var(--ink-muted)',
+                                marginBottom: 8,
+                                display: 'flex',
+                                gap: 10,
+                                flexWrap: 'wrap',
+                              }}
+                            >
+                              <span>{formatRelativeDate(item.createdAt)}</span>
+                              {item.driveUploaded && (
+                                <span style={{ color: 'var(--sage)', fontWeight: 600 }}>
+                                  ✓ Drive:{' '}
+                                  {formatDriveFolderPath(
+                                    item.contentMode,
+                                    item.projectTitle,
+                                    item.kind === 'line'
+                                  )}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="line-controls-row" style={{ marginTop: 0 }}>
+                              <div className="line-audio-actions">
+                                <button
+                                  type="button"
+                                  className={`btn btn-sm ${isPlaying ? 'btn-primary' : 'btn-sage'}`}
+                                  onClick={() => onPlayHistoryItem(item)}
+                                >
+                                  {isPlaying ? <Square size={13} /> : <Play size={13} />}
+                                  <span>{isPlaying ? t(lang, 'pause') : t(lang, 'play')}</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-secondary"
+                                  onClick={() => onDownloadHistoryItem(item)}
+                                >
+                                  <Download size={13} />
+                                  <span>.{(item.format || 'mp3').toLowerCase()}</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  className="btn btn-sm btn-subtle"
+                                  disabled={isUploading}
+                                  onClick={() => onUploadHistoryToDrive(item)}
+                                  title="Back up into its Category / Project folder on your 5 TB Google Drive"
+                                >
+                                  {isUploading ? (
+                                    <Loader2 size={13} className="spin" />
+                                  ) : (
+                                    <CloudUpload size={13} />
+                                  )}
+                                  <span>{t(lang, 'saveToDrive')}</span>
+                                </button>
+                              </div>
+
+                              <button
+                                type="button"
+                                className="icon-btn btn-danger-ghost"
+                                title="Remove from local history"
+                                onClick={() => onDeleteHistoryItem(item.id)}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               );
             })
           )}

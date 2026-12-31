@@ -27,6 +27,9 @@ export default function SettingsModal({
 }) {
   const [draftKey, setDraftKey] = useState(settings.apiKey || '');
   const [draftClientId, setDraftClientId] = useState(settings.googleDriveClientId || '');
+  const [draftPronunciation, setDraftPronunciation] = useState(
+    settings.pronunciationRules ?? 'វិទូ = វិតូ'
+  );
   const [showKey, setShowKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
@@ -45,6 +48,7 @@ export default function SettingsModal({
     onUpdateSettings({
       apiKey: draftKey.trim(),
       googleDriveClientId: draftClientId.trim(),
+      pronunciationRules: draftPronunciation,
     });
     onClose();
   };
@@ -148,7 +152,7 @@ export default function SettingsModal({
 
           <div className="divider" />
 
-          {/* 2. Audio Quality & Khmer Bilingual Clarity */}
+          {/* 2. Audio Quality, Download Folder Mode & Khmer Pronunciation Fix */}
           <h3
             style={{
               margin: '0 0 10px',
@@ -160,7 +164,7 @@ export default function SettingsModal({
             }}
           >
             <Sparkles size={15} />
-            <span>{lang === 'km' ? 'គុណភាពសំឡេង និងភាសាខ្មែរ' : 'Voice Format & Khmer Clarity'}</span>
+            <span>{lang === 'km' ? 'គុណភាពសំឡេង, ការទាញយក និងភាសាខ្មែរ' : 'Voice, Downloads & Khmer Pronunciation'}</span>
           </h3>
 
           <label
@@ -194,7 +198,8 @@ export default function SettingsModal({
             </span>
           </label>
 
-          <div className="chip-row" style={{ marginBottom: 6 }}>
+          <span className="field-label">{lang === 'km' ? 'ទម្រង់ឯកសារសំឡេង' : 'Audio File Format'}</span>
+          <div className="chip-row" style={{ marginBottom: 12 }}>
             <button
               type="button"
               className={`chip ${(settings.audioFormat || 'mp3') === 'mp3' ? 'active' : ''}`}
@@ -210,6 +215,56 @@ export default function SettingsModal({
               WAV (Lossless)
             </button>
           </div>
+
+          <span className="field-label">
+            {lang === 'km' ? 'វិធីរក្សាទុកពេលចុចទាញយក (Download Mode)' : 'Download Save Mode'}
+          </span>
+          <div className="chip-row" style={{ marginBottom: 6 }}>
+            <button
+              type="button"
+              id="download-mode-picker-btn"
+              className={`chip ${(settings.downloadMode || 'picker') === 'picker' ? 'active' : ''}`}
+              onClick={() => onUpdateSettings({ downloadMode: 'picker' })}
+            >
+              📁 {lang === 'km' ? 'រើស Folder / Share ទៅ CapCut' : 'Pick Folder / Share Sheet'}
+            </button>
+            <button
+              type="button"
+              id="download-mode-instant-btn"
+              className={`chip ${settings.downloadMode === 'instant' ? 'active' : ''}`}
+              onClick={() => onUpdateSettings({ downloadMode: 'instant' })}
+            >
+              ⬇️ {lang === 'km' ? 'ទាញយកភ្លាម (Downloads)' : 'Instant Download'}
+            </button>
+          </div>
+          <p style={{ fontSize: 12, color: 'var(--ink-secondary)', margin: '0 0 12px', lineHeight: 1.5 }}>
+            {lang === 'km'
+              ? 'លើទូរស័ព្ទ៖ បើកផ្ទាំង Share ឲ្យអ្នករើស Save to Files/Folder ឬផ្ញើចូល CapCut ផ្ទាល់! (គន្លឹះ Chrome Android៖ Settings → Downloads → បើក "Ask where to save files")'
+              : 'On phone: opens native Share / Save-to-Folder or direct CapCut send. On PC: opens Save As folder picker.'}
+          </p>
+
+          <label className="field-label" htmlFor="pronunciation-rules-input">
+            {lang === 'km'
+              ? 'ជួសពាក្យអានខ្មែរ (Khmer Pronunciation Fix)'
+              : 'Khmer Pronunciation Fix Dictionary'}
+          </label>
+          <textarea
+            id="pronunciation-rules-input"
+            className="textarea"
+            rows={3}
+            style={{ minHeight: 74, fontSize: 13.5 }}
+            value={draftPronunciation}
+            onChange={(e) => {
+              setDraftPronunciation(e.target.value);
+              onUpdateSettings({ pronunciationRules: e.target.value });
+            }}
+            placeholder={'វិទូ = វិតូ\nគិរីរម្យ = គិរីរំ'}
+          />
+          <p style={{ fontSize: 12, color: 'var(--ink-secondary)', margin: '5px 0 0', lineHeight: 1.5 }}>
+            {lang === 'km'
+              ? 'ដាក់ 1 ពាក្យក្នុង 1 ជួរ (ឧ. វិទូ = វិតូ) — កែតែសំឡេងពេល AI អានប៉ុណ្ណោះ ឯអក្សរក្នុង Script និង Subtitle .srt នៅរក្សាអក្ខរាវិរុទ្ធដើមដដែល!'
+              : 'One rule per line (e.g. វិទូ = វិតូ). Applied silently when generating TTS only; your script and .srt subtitles keep the original spelling.'}
+          </p>
 
           <div className="divider" />
 
