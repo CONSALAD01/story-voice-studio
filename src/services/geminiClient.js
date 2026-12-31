@@ -244,6 +244,85 @@ const DIRECTOR_JSON_SCHEMA = {
 };
 
 /**
+ * Builds a complete, copy-paste-ready Voice Director prompt for the user's own Gemini Pro app
+ * (gemini.google.com) so they can split & direct scripts at 0 API quota cost and paste the JSON back.
+ */
+export function buildGeminiProDirectorPrompt({
+  rawInput,
+  contentMode = 'anime',
+  languageMode = 'auto',
+  quotaSaver = false,
+  voiceVault = {},
+}) {
+  const modeObj = CONTENT_MODES.find((m) => m.id === contentMode) || CONTENT_MODES[0];
+  const allowedVoicesList = PREBUILT_VOICES.map((v) => `${v.id} (${v.trait}: ${v.bestFor})`).join('\n');
+  const vaultSummary = Object.entries(voiceVault)
+    .map(([k, v]) => `- ${v.name || k}: "${v.voice}"`)
+    .join('\n');
+
+  const languageRule =
+    languageMode === 'km'
+      ? 'Keep all spoken lines in natural Khmer script (ភាសាខ្មែរ). Never translate Khmer to English.'
+      : languageMode === 'en'
+        ? 'Keep all spoken lines in natural English.'
+        : languageMode === 'km-en'
+          ? 'Preserve bilingual Khmer + English cleanly. IMPORTANT: whenever a speaker switches between a full English sentence and a Khmer sentence, split them into consecutive separate lines by the same speaker so each language gets 100% native pronunciation.'
+          : 'Preserve the EXACT language(s) of the input script (including Khmer, English, or bilingual). When switching between full English and Khmer sentences, split them into consecutive separate lines so Khmer pronunciation stays crystal clear.';
+
+  const pacingRule = quotaSaver
+    ? 'QUOTA SAVER MODE (5–10 min Long Script): Combine 3–5 consecutive sentences spoken by the SAME speaker in the SAME mood into one longer block (20–35 seconds) to minimize TTS calls while keeping different speakers separate.'
+    : 'Break into clear scenes and bite-sized spoken lines (1–3 sentences per line) so each line is easy to listen to and re-roll individually.';
+
+  return `You are my Voice Director for Story Voice Studio (powered by Google Gemini 3.8 TTS).
+
+CONTENT TYPE: ${modeObj.label}
+DIRECTION STYLE: ${modeObj.directorPrompt}
+LANGUAGE RULE: ${languageRule}
+PACING RULE: ${pacingRule}
+
+STRICT OUTPUT RULES:
+1. Reply with ONLY ONE valid JSON code block (\`\`\`json ... \`\`\`) and no extra commentary.
+2. Put ONLY the exact spoken words inside "text" (NEVER include speaker names or stage directions like "(angrily)").
+3. Put sustained emotion, speed, and acting tone ONLY in "style" (always in concise English).
+4. Sparingly insert official English inline vocal tags inside "text" ONLY where natural: <short pause>, <long pause>, <sigh>, <laugh>, <chuckle>, <gasp>, <breath>, <whispers>, <cry>, <giggle>. Keep inline tags in English even for Khmer lines.
+5. Pick each speaker's "voice" ONLY from this exact Gemini 3.8 Studio Voice list:
+${allowedVoicesList}
+${vaultSummary ? `\nMY SAVED CHARACTER VOICE VAULT (use these voices if the same character appears):\n${vaultSummary}` : ''}
+
+EXACT JSON FORMAT TO RETURN:
+\`\`\`json
+{
+  "projectTitle": "Short Episode Title",
+  "contentMode": "${modeObj.id}",
+  "cast": [
+    { "name": "Narrator", "role": "Warm storyteller", "voice": "Aoede" }
+  ],
+  "scenes": [
+    {
+      "sceneNumber": 1,
+      "sceneTitle": "Scene Title",
+      "mood": "Short scene atmosphere",
+      "lines": [
+        {
+          "speaker": "Narrator",
+          "voice": "Aoede",
+          "style": "warm, clear storytelling voice at a steady pace",
+          "text": "Exact spoken words here...",
+          "pauseAfterMs": 350
+        }
+      ]
+    }
+  ]
+}
+\`\`\`
+
+HERE IS MY SCRIPT TO DIRECT:
+"""
+${String(rawInput || '').trim()}
+"""`;
+}
+
+/**
  * Uses Gemini (starting with gemini-helium, falling back automatically to gemini-4-hydrogen
  * or gemini-3.5-flash-lite if needed) to split any raw story, screenplay, lesson, or workflow JSON
  * into clean scene-by-scene TTS lines with character casting, style directions, and vocal tags.

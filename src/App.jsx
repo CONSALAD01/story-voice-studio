@@ -29,11 +29,13 @@ import {
   clearAllHistoryBlobs,
 } from './services/storage';
 import {
+  buildGeminiProDirectorPrompt,
   directScriptWithAI,
   synthesizeLine,
   listCustomStudioVoices,
 } from './services/geminiClient';
 import {
+  detectJsonScript,
   extractScenesFromJson,
   quickSplitRawScript,
   makeId,
@@ -289,6 +291,81 @@ export default function App() {
   };
 
   // --- Import Handlers ---
+
+  const handleCopyPromptForGeminiPro = async (openGeminiTab = true) => {
+    const promptText = buildGeminiProDirectorPrompt({
+      rawInput: activeProject.rawScript,
+      contentMode: activeProject.contentMode,
+      languageMode: activeProject.languageMode,
+      quotaSaver: Boolean(settings.quotaSaver),
+      voiceVault,
+    });
+    try {
+      await navigator.clipboard.writeText(promptText);
+      showToast(
+        settings.uiLang === 'km'
+          ? 'Copy Prompt រួចហើយ! Paste ផ្ញើចូល Gemini Pro រួច Copy ចម្លើយ JSON មកវិញ!'
+          : 'Prompt copied! Paste into Gemini Pro, copy its JSON reply, then tap Paste JSON here!',
+        'success'
+      );
+    } catch {
+      // Fallback textarea copy if clipboard API is restricted
+      const ta = document.createElement('textarea');
+      ta.value = promptText;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      showToast(
+        settings.uiLang === 'km' ? 'Copy Prompt រួចហើយ!' : 'Prompt copied!',
+        'success'
+      );
+    }
+    if (openGeminiTab) {
+      window.open('https://gemini.google.com/app', '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  const handlePasteGeminiProJson = async () => {
+    try {
+      const clipText = await navigator.clipboard.readText();
+      if (!clipText || !clipText.trim()) {
+        showToast(
+          settings.uiLang === 'km'
+            ? 'Clipboard ទទេ! សូម Copy ចម្លើយ JSON ពី Gemini Pro ជាមុនសិន។'
+            : 'Clipboard is empty! Copy the JSON reply from Gemini Pro first.',
+          'error'
+        );
+        return;
+      }
+      const detected = detectJsonScript(clipText);
+      if (detected && detected.lineCount > 0) {
+        updateActiveProject({ rawScript: clipText });
+        await handleImportJsonInstant(detected.parsed);
+      } else {
+        updateActiveProject({ rawScript: clipText });
+        showToast(
+          settings.uiLang === 'km'
+            ? 'រកមិនឃើញ JSON ត្រឹមត្រូវក្នុង Clipboard ទេ — សូម Copy ចម្លើយ JSON ពី Gemini Pro ម្ដងទៀត!'
+            : 'No valid script JSON found in clipboard — make sure you copied Gemini Pro’s JSON reply!',
+          'error'
+        );
+      }
+    } catch {
+      // Some mobile browsers block direct clipboard read without paste gesture
+      const ta = document.getElementById('script-textarea');
+      if (ta) {
+        ta.focus();
+        ta.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      showToast(
+        settings.uiLang === 'km'
+          ? 'សូមចុច Paste ចូលក្នុងប្រអប់ Script ខាងលើ រួចចុចប៊ូតុងបៃតង "ទាញចូល JSON ភ្លាមៗ"!'
+          : 'Tap Paste inside the Script box above, then tap the green Import JSON Instantly button!',
+        'info'
+      );
+    }
+  };
 
   const handleRunAiDirector = async () => {
     if (!settings.apiKey.trim()) {
@@ -1247,6 +1324,8 @@ export default function App() {
             isDirecting={isDirecting}
             hasApiKey={Boolean(settings.apiKey?.trim())}
             onOpenSettings={() => setShowSettings(true)}
+            onCopyPromptForGeminiPro={handleCopyPromptForGeminiPro}
+            onPasteGeminiProJson={handlePasteGeminiProJson}
             onRunAiDirector={handleRunAiDirector}
             onImportJsonInstant={handleImportJsonInstant}
             onQuickSplitOffline={handleQuickSplitOffline}

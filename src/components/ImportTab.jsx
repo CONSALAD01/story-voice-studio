@@ -8,6 +8,9 @@ import {
   Loader2,
   BookOpen,
   CheckCircle2,
+  Copy,
+  ClipboardPaste,
+  ExternalLink,
 } from 'lucide-react';
 import {
   CONTENT_MODES,
@@ -35,6 +38,8 @@ export default function ImportTab({
   isDirecting,
   hasApiKey,
   onOpenSettings,
+  onCopyPromptForGeminiPro,
+  onPasteGeminiProJson,
   onRunAiDirector,
   onImportJsonInstant,
   onQuickSplitOffline,
@@ -270,6 +275,64 @@ export default function ImportTab({
         </div>
       )}
 
+      {/* Use My Own Gemini Pro (0 API Quota) */}
+      <div className="panel" style={{ background: 'var(--bg-surface)' }}>
+        <div className="panel-header" style={{ marginBottom: 8 }}>
+          <h2 className="panel-title">
+            <Sparkles size={16} color="var(--accent)" />
+            <span>
+              {lang === 'km'
+                ? 'ប្រើ Gemini Pro ផ្ទាល់ខ្លួនជា AI Director (អស់ 0 Quota)'
+                : 'Use Your Own Gemini Pro as AI Director (0 API Cost)'}
+            </span>
+          </h2>
+        </div>
+        <p style={{ fontSize: 13, color: 'var(--ink-secondary)', margin: '0 0 11px', lineHeight: 1.55 }}>
+          {lang === 'km'
+            ? '១) ចុច Copy Prompt → បើក Gemini Pro ហើយ Paste ផ្ញើ → ២) Copy ចម្លើយ JSON ពី Gemini Pro → ៣) ត្រឡប់មកចុច "Paste JSON" ខាងក្រោម!'
+            : '1) Tap Copy Prompt & paste into Gemini Pro → 2) Copy Gemini Pro’s JSON reply → 3) Return here & tap Paste JSON!'}
+        </p>
+
+        <div className="two-col">
+          <button
+            type="button"
+            id="copy-gemini-pro-prompt-btn"
+            className="btn btn-primary"
+            disabled={!rawScript.trim()}
+            onClick={() => onCopyPromptForGeminiPro(true)}
+          >
+            <Copy size={15} />
+            <span>{lang === 'km' ? 'Copy & បើក Gemini' : 'Copy & Open Gemini'}</span>
+            <ExternalLink size={13} />
+          </button>
+
+          <button
+            type="button"
+            id="paste-gemini-pro-json-btn"
+            className="btn btn-sage"
+            onClick={onPasteGeminiProJson}
+          >
+            <ClipboardPaste size={15} />
+            <span>{lang === 'km' ? 'Paste JSON ចូល Studio' : 'Paste JSON to Studio'}</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          className="chip"
+          style={{ marginTop: 9 }}
+          disabled={!rawScript.trim()}
+          onClick={() => onCopyPromptForGeminiPro(false)}
+        >
+          <Copy size={12} />
+          <span>
+            {lang === 'km'
+              ? 'Copy តែ Prompt (មិនបើក Browser — សម្រាប់ Paste ចូល Gemini App)'
+              : 'Copy Prompt Only (for pasting into Gemini mobile app)'}
+          </span>
+        </button>
+      </div>
+
       {/* Action Buttons */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
         {jsonInfo && jsonInfo.lineCount > 0 && (
@@ -288,19 +351,23 @@ export default function ImportTab({
         <button
           type="button"
           id="ai-direct-btn"
-          className="btn btn-primary btn-block"
+          className="btn btn-secondary btn-block"
           disabled={isDirecting || !rawScript.trim()}
           onClick={onRunAiDirector}
         >
           {isDirecting ? <Loader2 size={18} className="spin" /> : <Sparkles size={18} />}
-          <span>{isDirecting ? t(lang, 'aiDirecting') : t(lang, 'aiDirectBtn')}</span>
+          <span>
+            {isDirecting
+              ? t(lang, 'aiDirecting')
+              : `${t(lang, 'aiDirectBtn')} (API)`}
+          </span>
         </button>
 
         {rawScript.trim() && (!jsonInfo || jsonInfo.lineCount === 0) && (
           <button
             type="button"
             id="quick-split-btn"
-            className="btn btn-secondary btn-block"
+            className="btn btn-subtle btn-block"
             disabled={isDirecting}
             onClick={onQuickSplitOffline}
           >

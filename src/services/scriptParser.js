@@ -27,17 +27,53 @@ function normalizeVoiceId(v, fallback) {
   return match ? match.id : fallback;
 }
 
+function tryParseEmbeddedJson(rawText) {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return null;
+
+  // 1. Direct JSON
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      // fall through to fenced/braced extraction
+    }
+  }
+
+  // 2. Markdown ```json ... ``` code block (common when copying directly from Gemini Pro)
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch?.[1]) {
+    try {
+      return JSON.parse(fenceMatch[1].trim());
+    } catch {
+      // fall through
+    }
+  }
+
+  // 3. Outermost { ... } JSON object inside prose
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    try {
+      return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
 /**
- * Inspects pasted/uploaded text to determine if it is valid JSON
- * and counts how many scenes/lines can be imported directly.
+ * Inspects pasted/uploaded text (including raw Gemini Pro markdown replies)
+ * to determine if it contains valid workflow JSON and counts ready scenes/lines.
  */
 export function detectJsonScript(rawText) {
-  const trimmed = String(rawText || '').trim();
-  if (!trimmed || (!trimmed.startsWith('{') && !trimmed.startsWith('['))) {
+  const parsed = tryParseEmbeddedJson(rawText);
+  if (!parsed || typeof parsed !== 'object') {
     return null;
   }
   try {
-    const parsed = JSON.parse(trimmed);
     const extracted = extractScenesFromJson(parsed);
     if (extracted && extracted.scenes.length > 0) {
       const totalLines = extracted.scenes.reduce((acc, s) => acc + s.lines.length, 0);
