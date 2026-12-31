@@ -152,12 +152,28 @@ export default function StudioTab({
         </div>
 
         {batchProgress && (
-          <div className="progress-track">
-            <div
-              className="progress-fill"
-              style={{ width: `${Math.round((batchProgress.done / Math.max(1, batchProgress.total)) * 100)}%` }}
-            />
-          </div>
+          <>
+            {batchProgress.statusText && (
+              <div
+                style={{
+                  marginTop: 8,
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  color: 'var(--amber)',
+                }}
+              >
+                {batchProgress.statusText}
+              </div>
+            )}
+            <div className="progress-track">
+              <div
+                className="progress-fill"
+                style={{
+                  width: `${Math.round((batchProgress.done / Math.max(1, batchProgress.total)) * 100)}%`,
+                }}
+              />
+            </div>
+          </>
         )}
       </div>
 

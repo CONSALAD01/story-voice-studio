@@ -1,4 +1,4 @@
-const CACHE_NAME = 'svs-shell-v3';
+const CACHE_NAME = 'svs-shell-v4';
 const SHELL_ASSETS = ['./', './index.html', './manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {

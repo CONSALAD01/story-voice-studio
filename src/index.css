@@ -963,16 +963,20 @@ button:disabled {
   bottom: calc(var(--bottomnav-h) + env(safe-area-inset-bottom, 0px) + 14px);
   transform: translateX(-50%);
   z-index: 80;
-  max-width: calc(100% - 28px);
-  padding: 10px 16px;
-  border-radius: var(--radius-pill);
+  width: max-content;
+  max-width: min(360px, calc(100% - 28px));
+  padding: 11px 16px;
+  border-radius: 14px;
   background: var(--ink-primary);
   color: #ffffff;
   font-size: 13.5px;
   font-weight: 600;
+  line-height: 1.45;
+  text-align: center;
   box-shadow: var(--shadow-md);
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
   animation: toastIn 0.2s ease;
 }

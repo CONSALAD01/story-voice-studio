@@ -385,10 +385,8 @@ export async function synthesizeLine({
 
     if (segments.length <= 1) {
       const seg = segments[0] || { lang: 'en', text: cleanText };
-      // Use Flash TTS for Khmer segments for maximum Khmer accuracy
-      const effectiveModel = seg.lang === 'km' ? HIGH_FIDELITY_TTS_MODEL : model;
       const blob = await synthesizeSingleTurn(ai, {
-        model: effectiveModel,
+        model,
         text: seg.text,
         voice,
         style: buildStyleForLang(seg.lang),
@@ -401,9 +399,8 @@ export async function synthesizeLine({
     const wavParts = [];
     for (let i = 0; i < segments.length; i++) {
       const seg = segments[i];
-      const effectiveModel = seg.lang === 'km' ? HIGH_FIDELITY_TTS_MODEL : model;
       const partBlob = await synthesizeSingleTurn(ai, {
-        model: effectiveModel,
+        model,
         text: seg.text,
         voice,
         style: buildStyleForLang(seg.lang),
@@ -418,7 +415,15 @@ export async function synthesizeLine({
     const durationSec = await getWavDurationSec(mergedBlob);
     return { blob: mergedBlob, durationSec, bilingualSplitCount: segments.length };
   } catch (err) {
-    throw new Error(friendlyApiError(err));
+    const rawMsg = err?.message || String(err);
+    const isRateLimit =
+      rawMsg.includes('429') ||
+      rawMsg.toLowerCase().includes('quota') ||
+      rawMsg.toLowerCase().includes('rate') ||
+      rawMsg.includes('RESOURCE_EXHAUSTED');
+    const wrapped = new Error(friendlyApiError(err));
+    wrapped.isRateLimit = isRateLimit;
+    throw wrapped;
   }
 }
 

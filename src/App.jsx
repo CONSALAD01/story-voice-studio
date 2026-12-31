@@ -376,7 +376,11 @@ export default function App() {
 
   // --- Studio Line Synthesis & Editing ---
 
-  const synthesizeSingleLine = async (sceneId, line, { autoPlay = false } = {}) => {
+  const synthesizeSingleLine = async (
+    sceneId,
+    line,
+    { autoPlay = false, silentError = false } = {}
+  ) => {
     if (!settings.apiKey.trim()) {
       setShowSettings(true);
       showToast(
@@ -385,7 +389,7 @@ export default function App() {
           : 'Please add your API Key first!',
         'error'
       );
-      return false;
+      return { ok: false, isRateLimit: false };
     }
 
     const voiceId = activeProject.cast?.[line.speaker]?.voice || 'Kore';
@@ -444,10 +448,12 @@ export default function App() {
       if (autoPlay) {
         playBlob(blob, { lineId: line.id });
       }
-      return true;
+      return { ok: true, isRateLimit: false };
     } catch (err) {
-      showToast(err.message, 'error');
-      return false;
+      if (!silentError) {
+        showToast(err.message, 'error');
+      }
+      return { ok: false, isRateLimit: Boolean(err?.isRateLimit), error: err.message };
     } finally {
       setGeneratingLineIds((prev) => {
         const next = new Set(prev);
@@ -455,6 +461,15 @@ export default function App() {
         return next;
       });
     }
+  };
+
+  const sleepWithCancel = async (seconds, onTick) => {
+    for (let s = seconds; s > 0; s--) {
+      if (stopBatchRef.current) return false;
+      onTick?.(s);
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    return !stopBatchRef.current;
   };
 
   const handleBatchGenerate = async (mode = 'missing') => {
@@ -474,14 +489,53 @@ export default function App() {
     if (queue.length === 0) return;
 
     stopBatchRef.current = false;
-    setBatchProgress({ done: 0, total: queue.length });
+    setBatchProgress({ done: 0, total: queue.length, statusText: '' });
 
     let succeeded = 0;
+    const backoffSeconds = [20, 35, 50];
+
     for (let i = 0; i < queue.length; i++) {
       if (stopBatchRef.current) break;
-      const ok = await synthesizeSingleLine(queue[i].sceneId, queue[i].line, { autoPlay: false });
-      if (ok) succeeded++;
-      setBatchProgress({ done: i + 1, total: queue.length });
+
+      let result = null;
+      for (let attempt = 0; attempt <= backoffSeconds.length; attempt++) {
+        if (stopBatchRef.current) break;
+        setBatchProgress({ done: i, total: queue.length, statusText: '' });
+        result = await synthesizeSingleLine(queue[i].sceneId, queue[i].line, {
+          autoPlay: false,
+          silentError: attempt < backoffSeconds.length,
+        });
+
+        if (result.ok || !result.isRateLimit || attempt === backoffSeconds.length) {
+          break;
+        }
+
+        const waitSec = backoffSeconds[attempt];
+        const keptGoing = await sleepWithCancel(waitSec, (secLeft) => {
+          setBatchProgress({
+            done: i,
+            total: queue.length,
+            statusText:
+              settings.uiLang === 'km'
+                ? `ជាប់កម្រិតល្បឿន Free Tier — រង់ចាំ ${secLeft} វិនាទី រួចបន្តដោយស្វ័យប្រវត្តិ...`
+                : `Free-tier rate limit — auto-retrying in ${secLeft}s...`,
+          });
+        });
+        if (!keptGoing) break;
+      }
+
+      if (result?.ok) {
+        succeeded++;
+      } else if (result?.error) {
+        showToast(result.error, 'error');
+      }
+
+      setBatchProgress({ done: i + 1, total: queue.length, statusText: '' });
+
+      // Gentle 2-second pacing between lines to stay under Free Tier per-minute limits
+      if (i < queue.length - 1 && !stopBatchRef.current && result?.ok) {
+        await sleepWithCancel(2);
+      }
     }
 
     setBatchProgress(null);
