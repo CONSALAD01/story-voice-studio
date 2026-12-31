@@ -855,13 +855,17 @@ function inferAgeGroupFromText(text) {
   return 'adult';
 }
 
+const LITE_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
+
 /**
  * Designs a persistent custom voice persona (Kid, Teenager, Adult 40-50, Elder 60-75, Male or Female)
  * via Gemini 3.8 Voice Design (POST /v1beta/voices) and returns both the saved voice metadata
  * and an instant WAV preview blob.
+ * Automatically falls back between Flash TTS and Flash-Lite TTS if one hits its Free Tier daily limit!
  */
 export async function designCustomVoice({
   apiKey,
+  model = HIGH_FIDELITY_TTS_MODEL,
   displayName,
   gender = 'male',
   ageGroup = 'adult',
@@ -875,18 +879,48 @@ export async function designCustomVoice({
     }
     const cleanName = String(displayName || `${ageGroup} ${gender} voice`).trim().slice(0, 60);
 
-    const created = await ai.voices.create({
-      store: true,
-      voice: {
-        model: HIGH_FIDELITY_TTS_MODEL,
-        type: 'prompted',
-        display_name: cleanName,
-        gender: gender === 'female' ? 'female' : 'male',
-        prompted: {
-          input: cleanPrompt,
-        },
-      },
-    });
+    const primaryModel = model === LITE_TTS_MODEL ? LITE_TTS_MODEL : HIGH_FIDELITY_TTS_MODEL;
+    const altModel = primaryModel === HIGH_FIDELITY_TTS_MODEL ? LITE_TTS_MODEL : HIGH_FIDELITY_TTS_MODEL;
+    const modelsToTry = [primaryModel, altModel];
+
+    let created = null;
+    let usedModel = primaryModel;
+    let lastErr = null;
+
+    for (let i = 0; i < modelsToTry.length; i++) {
+      const m = modelsToTry[i];
+      try {
+        created = await ai.voices.create({
+          store: true,
+          voice: {
+            model: m,
+            type: 'prompted',
+            display_name: cleanName,
+            gender: gender === 'female' ? 'female' : 'male',
+            prompted: {
+              input: cleanPrompt,
+            },
+          },
+        });
+        usedModel = m;
+        break;
+      } catch (err) {
+        lastErr = err;
+        const rawMsg = String(err?.message || err);
+        // Stop immediately on invalid API key or billing depletion
+        if (rawMsg.includes('API_KEY_INVALID') || rawMsg.includes('401') || isBillingOrPrepaymentError(rawMsg)) {
+          throw err;
+        }
+        // Only try alternate model on quota/rate-limit/model errors
+        if (i === modelsToTry.length - 1) {
+          throw err;
+        }
+      }
+    }
+
+    if (!created) {
+      throw lastErr || new Error('Could not create custom voice.');
+    }
 
     const previewBlob = created?.sample_audio?.data
       ? base64ToWavBlob(created.sample_audio.data, created.sample_audio.mime_type || 'audio/wav')
@@ -896,13 +930,14 @@ export async function designCustomVoice({
       voice: {
         id: created.id,
         displayName: created.display_name || cleanName,
-        gender: created.gender || gender,
+        gender: (created.gender || gender || 'male').toLowerCase(),
         ageGroup: ageGroup || inferAgeGroupFromText(`${cleanName} ${cleanPrompt}`),
         trait: 'Designed',
         bestFor: cleanPrompt,
         isCustom: true,
       },
       previewBlob,
+      usedModel,
     };
   } catch (err) {
     throw new Error(friendlyApiError(err));
@@ -928,6 +963,66 @@ export async function listCustomStudioVoices(apiKey) {
         isCustom: true,
       };
     });
+  } catch (err) {
+    throw new Error(friendlyApiError(err));
+  }
+}
+
+/**
+ * Fetches Google's Extended Prebuilt Voice Library (hundreds of additional voices with pitch/persona metadata)
+ * filterable by gender, pitch ('high' | 'medium' | 'low'), and keyword search.
+ */
+export async function listExtendedPrebuiltVoices(
+  apiKey,
+  { gender = '', pitch = '', search = '' } = {}
+) {
+  try {
+    const ai = createClient(apiKey, 'v1beta');
+    const params = {
+      type: ['prebuilt'],
+      page_size: 100,
+    };
+    if (gender === 'male' || gender === 'female') {
+      params.gender = [gender];
+    }
+    if (pitch === 'high' || pitch === 'medium' || pitch === 'low') {
+      params.pitch = [pitch];
+    }
+    if (search && String(search).trim()) {
+      params.search = String(search).trim();
+    }
+
+    const res = await ai.voices.list(params);
+    const coreIds = new Set(PREBUILT_VOICES.map((v) => v.id.toLowerCase()));
+
+    return (res.voices || [])
+      .filter((v) => v?.id && !coreIds.has(String(v.id).toLowerCase()))
+      .map((v) => {
+        const pitchVal = String(v.pitch || '').toLowerCase();
+        const desc =
+          v.description ||
+          [v.persona, v.accent, v.context].filter(Boolean).join(' · ') ||
+          'Extended Library voice';
+        const ageGuess = inferAgeGroupFromText(
+          `${v.display_name || ''} ${v.persona || ''} ${desc}`
+        );
+        return {
+          id: v.id,
+          displayName: v.display_name || v.id,
+          gender: (v.gender || '').toLowerCase() || 'neutral',
+          pitch: pitchVal || 'medium',
+          ageGroup:
+            ageGuess !== 'adult'
+              ? ageGuess
+              : pitchVal === 'high'
+                ? 'teen'
+                : 'adult',
+          trait: pitchVal ? `Pitch: ${pitchVal}` : 'Library',
+          bestFor: desc,
+          isCustom: true,
+          isExtendedPrebuilt: true,
+        };
+      });
   } catch (err) {
     throw new Error(friendlyApiError(err));
   }

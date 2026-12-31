@@ -35,6 +35,7 @@ import {
   synthesizeDialogueTurns,
   designCustomVoice,
   listCustomStudioVoices,
+  listExtendedPrebuiltVoices,
 } from './services/geminiClient';
 import {
   detectJsonScript,
@@ -115,6 +116,10 @@ export default function App() {
   });
   const [syncingVoices, setSyncingVoices] = useState(false);
   const [designingVoice, setDesigningVoice] = useState(false);
+  const [designVoiceError, setDesignVoiceError] = useState('');
+  const [extendedVoices, setExtendedVoices] = useState([]);
+  const [loadingExtendedVoices, setLoadingExtendedVoices] = useState(false);
+  const [extendedVoicesError, setExtendedVoicesError] = useState('');
 
   // Google Drive 5 TB Cloud Session
   const [driveSession, setDriveSession] = useState(null);
@@ -1126,10 +1131,12 @@ export default function App() {
       );
       return;
     }
+    setDesignVoiceError('');
     setDesigningVoice(true);
     try {
-      const { voice, previewBlob } = await designCustomVoice({
+      const { voice, previewBlob, usedModel } = await designCustomVoice({
         apiKey: settings.apiKey,
+        model: settings.defaultModel,
         displayName,
         gender,
         ageGroup,
@@ -1146,20 +1153,57 @@ export default function App() {
         playBlob(previewBlob, {});
       }
 
+      const modelTag = usedModel === 'gemini-3.8-flash-lite-tts' ? 'Flash-Lite' : 'Flash';
       showToast(
         settings.uiLang === 'km'
           ? assignToSpeaker
-            ? `បង្កើតសំឡេង "${voice.displayName}" និងដាក់ឲ្យតួ ${assignToSpeaker} រួចរាល់!`
-            : `បង្កើតសំឡេង "${voice.displayName}" រួចរាល់!`
+            ? `បង្កើតសំឡេង "${voice.displayName}" (${modelTag}) និងដាក់ឲ្យតួ ${assignToSpeaker} រួចរាល់!`
+            : `បង្កើតសំឡេង "${voice.displayName}" (${modelTag}) រួចរាល់!`
           : assignToSpeaker
-            ? `Created "${voice.displayName}" and assigned to ${assignToSpeaker}!`
-            : `Created custom voice "${voice.displayName}"!`,
+            ? `Created "${voice.displayName}" (${modelTag}) and assigned to ${assignToSpeaker}!`
+            : `Created custom voice "${voice.displayName}" (${modelTag})!`,
         'success'
       );
     } catch (err) {
+      setDesignVoiceError(err.message || 'Voice design failed.');
       showToast(err.message, 'error');
     } finally {
       setDesigningVoice(false);
+    }
+  };
+
+  const handleLoadExtendedVoices = async ({ pitch = '', gender = '', search = '' } = {}) => {
+    if (!settings.apiKey.trim()) {
+      setShowSettings(true);
+      showToast(
+        settings.uiLang === 'km'
+          ? 'សូមដាក់ API Key ជាមុនសិន!'
+          : 'Please add your API Key first!',
+        'error'
+      );
+      return;
+    }
+    setExtendedVoicesError('');
+    setLoadingExtendedVoices(true);
+    try {
+      const list = await listExtendedPrebuiltVoices(settings.apiKey, {
+        pitch,
+        gender,
+        search,
+      });
+      setExtendedVoices(list);
+      if (list.length === 0) {
+        setExtendedVoicesError(
+          settings.uiLang === 'km'
+            ? 'រកមិនឃើញសំឡេងត្រូវនឹងលក្ខខណ្ឌនេះទេ — សាកដាក់ "គ្រប់ Pitch" ឬលុបពាក្យស្វែងរក។'
+            : 'No voices matched that filter — try "All Pitch" or clear the search text.'
+        );
+      }
+    } catch (err) {
+      setExtendedVoicesError(err.message || 'Could not load extended voices.');
+      showToast(err.message, 'error');
+    } finally {
+      setLoadingExtendedVoices(false);
     }
   };
 
@@ -1647,7 +1691,7 @@ export default function App() {
           <StudioTab
             lang={settings.uiLang}
             project={activeProject}
-            customStudioVoices={customStudioVoices}
+            customStudioVoices={[...customStudioVoices, ...extendedVoices]}
             ttsModel={settings.defaultModel}
             audioFormat={settings.audioFormat || 'mp3'}
             studioError={studioError}
@@ -1683,9 +1727,13 @@ export default function App() {
             project={activeProject}
             voiceVault={voiceVault}
             customStudioVoices={customStudioVoices}
+            extendedVoices={extendedVoices}
+            loadingExtendedVoices={loadingExtendedVoices}
+            extendedVoicesError={extendedVoicesError}
             testingVoiceId={testingVoiceId}
             syncingVoices={syncingVoices}
             designingVoice={designingVoice}
+            designVoiceError={designVoiceError}
             onUpdateSpeakerVoice={handleUpdateSpeakerVoice}
             onAddSpeaker={handleAddSpeaker}
             onMergeSpeaker={handleMergeSpeaker}
@@ -1694,6 +1742,7 @@ export default function App() {
             onRemoveFromVault={handleRemoveFromVault}
             onSyncStudioVoices={handleSyncStudioVoices}
             onDesignVoice={handleDesignVoice}
+            onLoadExtendedVoices={handleLoadExtendedVoices}
           />
         )}
 

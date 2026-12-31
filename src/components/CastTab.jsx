@@ -12,6 +12,11 @@ import {
   ChevronDown,
   ChevronUp,
   GitMerge,
+  AlertTriangle,
+  ExternalLink,
+  Library,
+  Search,
+  Check,
 } from 'lucide-react';
 import {
   PREBUILT_VOICES,
@@ -26,9 +31,13 @@ export default function CastTab({
   project,
   voiceVault,
   customStudioVoices,
+  extendedVoices = [],
+  loadingExtendedVoices = false,
+  extendedVoicesError = '',
   testingVoiceId,
   syncingVoices,
   designingVoice,
+  designVoiceError = '',
   onUpdateSpeakerVoice,
   onAddSpeaker,
   onMergeSpeaker,
@@ -37,6 +46,7 @@ export default function CastTab({
   onRemoveFromVault,
   onSyncStudioVoices,
   onDesignVoice,
+  onLoadExtendedVoices,
 }) {
   const [newSpeakerName, setNewSpeakerName] = useState('');
   const [customDrafts, setCustomDrafts] = useState({});
@@ -51,8 +61,16 @@ export default function CastTab({
   const [designPrompt, setDesignPrompt] = useState(VOICE_DESIGN_PRESETS[0].prompt);
   const [assignTarget, setAssignTarget] = useState('');
 
+  // Collapsible Extended Voice Library (hundreds of prebuilt voices filterable by Pitch & Gender)
+  const [showExtended, setShowExtended] = useState(false);
+  const [extPitch, setExtPitch] = useState('all'); // 'all' | 'high' | 'medium' | 'low'
+  const [extGender, setExtGender] = useState('all'); // 'all' | 'male' | 'female'
+  const [extSearch, setExtSearch] = useState('');
+  const [extAssignTarget, setExtAssignTarget] = useState('');
+
   const castEntries = Object.values(project.cast || {});
   const vaultEntries = Object.entries(voiceVault || {});
+  const allExtraVoices = [...customStudioVoices, ...extendedVoices];
 
   const selectDesignerPreset = (nextAge, nextGender) => {
     setDesignAge(nextAge);
@@ -83,6 +101,7 @@ export default function CastTab({
   };
 
   const filteredCustomVoices = customStudioVoices.filter(matchesFilters);
+  const filteredExtendedVoices = extendedVoices.filter(matchesFilters);
   const filteredPrebuiltVoices = PREBUILT_VOICES.filter(matchesFilters);
 
   const handleAddSpeaker = (e) => {
@@ -103,6 +122,18 @@ export default function CastTab({
       ageGroup: designAge,
       prompt: designPrompt.trim(),
       assignToSpeaker: targetSpeaker,
+    });
+  };
+
+  const handleFetchExtended = (overrides = {}) => {
+    if (!onLoadExtendedVoices) return;
+    const p = overrides.pitch !== undefined ? overrides.pitch : extPitch;
+    const g = overrides.gender !== undefined ? overrides.gender : extGender;
+    const s = overrides.search !== undefined ? overrides.search : extSearch;
+    onLoadExtendedVoices({
+      pitch: p === 'all' ? '' : p,
+      gender: g === 'all' ? '' : g,
+      search: s.trim(),
     });
   };
 
@@ -127,7 +158,7 @@ export default function CastTab({
         <div style={{ fontSize: 13.5, color: 'var(--ink-secondary)' }}>
           <strong>{customStudioVoices.length}</strong>{' '}
           {lang === 'km'
-            ? 'សំឡេងផ្ទាល់ខ្លួន (Kid / Elder / Cloned) ពី AI Studio'
+            ? 'សំឡេងផ្ទាល់ខ្លួន (Kid / Elder / Designed) ពី AI Studio'
             : 'custom voices (Kid / Elder / Designed) synced'}
         </div>
         <button
@@ -176,8 +207,8 @@ export default function CastTab({
           <form onSubmit={handleCreateCustomVoice} style={{ marginTop: 12 }}>
             <p style={{ fontSize: 12.5, color: 'var(--ink-secondary)', margin: '0 0 10px', lineHeight: 1.5 }}>
               {lang === 'km'
-                ? 'ជ្រើសវ័យ + ភេទ (ប្រុស ឬ ស្រី) រួចចុចបង្កើត — Google នឹងរក្សាទុកសំឡេងនោះឲ្យអ្នកប្រើបានគ្រប់រឿង (ខ្មែរ & អង់គ្លេស)!'
-                : 'Pick an age category + Male/Female and tap Design — Google saves this custom voice permanently for Khmer & English!'}
+                ? 'ជ្រើសវ័យ + ភេទ រួចចុចបង្កើត — ប្រព័ន្ធនឹងសាក Flash TTS ឬប្តូរទៅ Flash-Lite TTS ស្វ័យប្រវត្តិបើអស់កូតា ហើយរក្សាទុកសំឡេងឲ្យប្រើបាន ១ ឆ្នាំ!'
+                : 'Pick an age + gender and tap Design — auto-switches between Flash TTS & Flash-Lite TTS if one hits quota, and stores the voice for 1 year!'}
             </p>
 
             <span className="field-label">{lang === 'km' ? '១. ជ្រើសវ័យ (Age Category)' : '1. Age Category'}</span>
@@ -228,7 +259,7 @@ export default function CastTab({
             <textarea
               className="textarea"
               rows={2}
-              style={{ marginBottom: 10, fontSize: 13 }}
+              style={{ marginBottom: 10, fontSize: 13, minHeight: 72 }}
               value={designPrompt}
               onChange={(e) => setDesignPrompt(e.target.value)}
             />
@@ -255,6 +286,21 @@ export default function CastTab({
               </div>
             )}
 
+            {designVoiceError && (
+              <div
+                id="design-voice-error-banner"
+                className="info-banner amber"
+                role="alert"
+                style={{ marginBottom: 10 }}
+              >
+                <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                <div style={{ flex: 1, fontSize: 12.8 }}>
+                  <strong>{lang === 'km' ? 'Design Voice មានបញ្ហា៖ ' : 'Design Voice error: '}</strong>
+                  {designVoiceError}
+                </div>
+              </div>
+            )}
+
             <button
               type="submit"
               id="create-designed-voice-btn"
@@ -272,7 +318,270 @@ export default function CastTab({
                     : 'Design & Preview Voice'}
               </span>
             </button>
+
+            <div style={{ marginTop: 9, textAlign: 'center' }}>
+              <a
+                href="https://aistudio.google.com/generate-speech"
+                target="_blank"
+                rel="noreferrer"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 12.2,
+                  fontWeight: 600,
+                  color: 'var(--ink-secondary)',
+                  textDecoration: 'underline',
+                }}
+              >
+                <span>
+                  {lang === 'km'
+                    ? 'ឬបង្កើតក្នុង Google AI Studio ផ្ទាល់ រួចចុច "ទាញសំឡេងពី AI Studio"'
+                    : 'Or design in Google AI Studio directly, then tap Load AI Studio Voices'}
+                </span>
+                <ExternalLink size={12} />
+              </a>
+            </div>
           </form>
+        )}
+      </div>
+
+      {/* Collapsible Extended Voice Library (Hundreds of Google Prebuilt Voices with Pitch High / Medium / Low) */}
+      <div className="panel" style={{ background: 'var(--bg-surface)' }}>
+        <button
+          type="button"
+          id="toggle-extended-library-btn"
+          style={{
+            width: '100%',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            background: 'none',
+            border: 'none',
+            padding: 0,
+            cursor: 'pointer',
+            textAlign: 'left',
+          }}
+          onClick={() => {
+            const next = !showExtended;
+            setShowExtended(next);
+            if (next && extendedVoices.length === 0 && !loadingExtendedVoices) {
+              handleFetchExtended();
+            }
+          }}
+        >
+          <span className="panel-title" style={{ margin: 0 }}>
+            <Library size={16} color="var(--sage)" />
+            <span>
+              {lang === 'km'
+                ? `បណ្ណាល័យសំឡេងបន្ថែម Google (Pitch ខ្ពស់ / ទាប)${extendedVoices.length ? ` · ${extendedVoices.length}` : ''}`
+                : `Extended Voice Library (High / Low Pitch)${extendedVoices.length ? ` · ${extendedVoices.length}` : ''}`}
+            </span>
+          </span>
+          {showExtended ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+        </button>
+
+        {showExtended && (
+          <div style={{ marginTop: 12 }}>
+            <p style={{ fontSize: 12.5, color: 'var(--ink-secondary)', margin: '0 0 10px', lineHeight: 1.5 }}>
+              {lang === 'km'
+                ? 'រកសំឡេងបន្ថែមរាប់រយរបស់ Gemini 3.8 តាមកម្រិត Pitch (សំឡេងស្រួចខ្ពស់ / កណ្តាល / ក្រអួនទាប) — អត់អស់កូតាពេលរុករកទេ!'
+                : 'Browse hundreds of extra Gemini 3.8 library voices by Pitch (High / Medium / Low) & gender — browsing uses 0 TTS quota!'}
+            </p>
+
+            <span className="field-label">{lang === 'km' ? 'កម្រិត Pitch សំឡេង' : 'Voice Pitch'}</span>
+            <div className="chip-row" style={{ marginBottom: 8 }}>
+              {[
+                { id: 'all', label: lang === 'km' ? 'គ្រប់ Pitch' : 'All Pitch' },
+                { id: 'high', label: lang === 'km' ? 'ខ្ពស់ (High · ស្រួច/ក្មេង)' : 'High Pitch' },
+                { id: 'medium', label: lang === 'km' ? 'កណ្តាល (Medium)' : 'Medium' },
+                { id: 'low', label: lang === 'km' ? 'ទាប (Low · ក្រអួន/ចាស់)' : 'Low Pitch' },
+              ].map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  id={`ext-pitch-${p.id}`}
+                  className={`chip ${extPitch === p.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setExtPitch(p.id);
+                    handleFetchExtended({ pitch: p.id });
+                  }}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="chip-row" style={{ marginBottom: 10 }}>
+              {[
+                { id: 'all', label: lang === 'km' ? 'ប្រុស & ស្រី' : 'All Genders' },
+                { id: 'male', label: lang === 'km' ? '♂ ប្រុស' : '♂ Male' },
+                { id: 'female', label: lang === 'km' ? '♀ ស្រី' : '♀ Female' },
+              ].map((g) => (
+                <button
+                  key={g.id}
+                  type="button"
+                  className={`chip ${extGender === g.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setExtGender(g.id);
+                    handleFetchExtended({ gender: g.id });
+                  }}
+                >
+                  {g.label}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
+              <div
+                className="input"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '6px 10px',
+                  flex: 1,
+                }}
+              >
+                <Search size={14} color="var(--ink-muted)" style={{ flexShrink: 0 }} />
+                <input
+                  type="text"
+                  style={{ border: 'none', background: 'transparent', width: '100%', outline: 'none', fontSize: 13 }}
+                  value={extSearch}
+                  onChange={(e) => setExtSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleFetchExtended();
+                    }
+                  }}
+                  placeholder={lang === 'km' ? 'ស្វែងរក (ឧ. child, elder, warm, deep)...' : 'Search (e.g. child, elder, warm, deep)...'}
+                />
+              </div>
+              <button
+                type="button"
+                id="load-extended-voices-btn"
+                className="btn btn-sm btn-sage"
+                disabled={loadingExtendedVoices}
+                onClick={() => handleFetchExtended()}
+              >
+                {loadingExtendedVoices ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
+                <span>{lang === 'km' ? 'ស្វែងរក' : 'Load'}</span>
+              </button>
+            </div>
+
+            {castEntries.length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+                <span style={{ fontSize: 12, color: 'var(--ink-secondary)', whiteSpace: 'nowrap' }}>
+                  {lang === 'km' ? 'ដាក់ឲ្យតួ៖' : 'Assign to:'}
+                </span>
+                <select
+                  className="select"
+                  style={{ fontSize: 12.5, padding: '5px 9px' }}
+                  value={extAssignTarget || castEntries[0]?.name || ''}
+                  onChange={(e) => setExtAssignTarget(e.target.value)}
+                >
+                  {castEntries.map((sp) => (
+                    <option key={sp.name} value={sp.name}>
+                      {sp.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {extendedVoicesError && (
+              <div className="info-banner amber" style={{ marginBottom: 10 }}>
+                <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: 2 }} />
+                <div style={{ flex: 1, fontSize: 12.5 }}>{extendedVoicesError}</div>
+              </div>
+            )}
+
+            {extendedVoices.length > 0 ? (
+              <div
+                style={{
+                  maxHeight: 280,
+                  overflowY: 'auto',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 7,
+                  paddingRight: 2,
+                }}
+              >
+                {extendedVoices.slice(0, 40).map((ev) => {
+                  const targetSpk = extAssignTarget || castEntries[0]?.name || '';
+                  const isAssigned = targetSpk && project.cast?.[targetSpk]?.voice === ev.id;
+                  const isTesting = testingVoiceId === ev.id;
+                  return (
+                    <div
+                      key={ev.id}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        padding: '9px 10px',
+                        borderRadius: 'var(--radius-md)',
+                        background: 'var(--bg-canvas)',
+                        border: isAssigned ? '1.5px solid var(--sage)' : '1px solid var(--border-hairline)',
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: 13.5, fontWeight: 700, color: 'var(--ink-primary)' }}>
+                          {ev.gender === 'female' ? '♀' : ev.gender === 'male' ? '♂' : '•'} {ev.displayName}{' '}
+                          <span className="voice-mini-tag" style={{ fontSize: 10.5 }}>
+                            {ev.pitch || 'med'}
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 11.8,
+                            color: 'var(--ink-secondary)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {ev.bestFor}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          disabled={isTesting}
+                          title={t(lang, 'testVoice')}
+                          onClick={() => onTestVoice(ev.id, ev.displayName)}
+                        >
+                          {isTesting ? <Loader2 size={14} className="spin" /> : <Volume2 size={14} />}
+                        </button>
+                        {targetSpk && (
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${isAssigned ? 'btn-sage' : 'btn-secondary'}`}
+                            style={{ minHeight: 32, padding: '4px 9px', fontSize: 12 }}
+                            onClick={() => onUpdateSpeakerVoice(targetSpk, ev.id)}
+                          >
+                            {isAssigned && <Check size={12} />}
+                            <span>{isAssigned ? (lang === 'km' ? 'បានដាក់' : 'Set') : lang === 'km' ? 'ប្រើ' : 'Use'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              !loadingExtendedVoices && (
+                <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', textAlign: 'center', padding: '8px 0' }}>
+                  {lang === 'km'
+                    ? 'ចុច "ស្វែងរក" ដើម្បីទាញបញ្ជីសំឡេងបន្ថែមពី Google Gemini 3.8។'
+                    : 'Tap "Load" to browse Google Gemini 3.8 Extended Library voices.'}
+                </div>
+              )
+            )}
+          </div>
         )}
       </div>
 
@@ -355,10 +664,26 @@ export default function CastTab({
             !filteredPrebuiltVoices.some((v) => v.id === speaker.voice) &&
             PREBUILT_VOICES.find((v) => v.id === speaker.voice);
 
+          const activeExtendedMatch =
+            !isCustomVoice &&
+            !PREBUILT_VOICES.some((v) => v.id === speaker.voice) &&
+            extendedVoices.find((v) => v.id === speaker.voice);
+
+          const activeExtendedMissingFromFilter =
+            activeExtendedMatch &&
+            !filteredExtendedVoices.some((v) => v.id === speaker.voice)
+              ? activeExtendedMatch
+              : null;
+
           const activeCustomMissingFromFilter =
             isCustomVoice &&
             !filteredCustomVoices.some((v) => v.id === speaker.voice) &&
             customStudioVoices.find((v) => v.id === speaker.voice);
+
+          const isUnknownVoiceId =
+            !PREBUILT_VOICES.some((v) => v.id === speaker.voice) &&
+            !customStudioVoices.some((v) => v.id === speaker.voice) &&
+            !extendedVoices.some((v) => v.id === speaker.voice);
 
           return (
             <div key={speaker.name} className="cast-card">
@@ -367,7 +692,7 @@ export default function CastTab({
                   <div className="cast-name">
                     {speaker.name}{' '}
                     <span className="voice-mini-tag" style={{ marginLeft: 4 }}>
-                      {formatVoiceShortBadge(speaker.voice, customStudioVoices)}
+                      {formatVoiceShortBadge(speaker.voice, allExtraVoices)}
                     </span>
                   </div>
                   {speaker.role && <div className="cast-role">{speaker.role}</div>}
@@ -386,11 +711,7 @@ export default function CastTab({
               <div className="cast-row">
                 <select
                   className="select"
-                  value={
-                    isCustomVoice && !customStudioVoices.some((v) => v.id === speaker.voice)
-                      ? '__custom__'
-                      : speaker.voice
-                  }
+                  value={isUnknownVoiceId ? '__custom__' : speaker.voice}
                   onChange={(e) => {
                     if (e.target.value !== '__custom__') {
                       onUpdateSpeakerVoice(speaker.name, e.target.value);
@@ -401,6 +722,12 @@ export default function CastTab({
                     <option value={activeCustomMissingFromFilter.id}>
                       ★ {activeCustomMissingFromFilter.gender === 'female' ? '♀' : '♂'}{' '}
                       {activeCustomMissingFromFilter.displayName} ({activeCustomMissingFromFilter.ageGroup})
+                    </option>
+                  )}
+                  {activeExtendedMissingFromFilter && (
+                    <option value={activeExtendedMissingFromFilter.id}>
+                      ◆ {activeExtendedMissingFromFilter.gender === 'female' ? '♀' : '♂'}{' '}
+                      {activeExtendedMissingFromFilter.displayName} ({activeExtendedMissingFromFilter.pitch})
                     </option>
                   )}
                   {activePrebuiltMissingFromFilter && (
@@ -420,6 +747,15 @@ export default function CastTab({
                       ))}
                     </optgroup>
                   )}
+                  {filteredExtendedVoices.length > 0 && (
+                    <optgroup label={lang === 'km' ? `បណ្ណាល័យសំឡេងបន្ថែម (${filteredExtendedVoices.length})` : `Extended Voice Library (${filteredExtendedVoices.length})`}>
+                      {filteredExtendedVoices.map((ev) => (
+                        <option key={ev.id} value={ev.id}>
+                          ◆ {ev.gender === 'female' ? '♀' : ev.gender === 'male' ? '♂' : ''} {ev.displayName} ({ev.pitch || 'med'})
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                   <optgroup
                     label={
                       lang === 'km'
@@ -433,7 +769,7 @@ export default function CastTab({
                       </option>
                     ))}
                   </optgroup>
-                  {isCustomVoice && !customStudioVoices.some((v) => v.id === speaker.voice) && (
+                  {isUnknownVoiceId && (
                     <option value="__custom__">Custom ID: {speaker.voice}</option>
                   )}
                 </select>
